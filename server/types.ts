@@ -21,6 +21,8 @@ export interface UiMessage {
   role: 'user' | 'assistant'
   text: string
   attachments?: FileRef[]
+  /** files already in the chat that the person pointed at in this message */
+  tagged?: FileRef[]
   steps?: Step[]
   files?: FileRef[]
   error?: string

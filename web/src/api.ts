@@ -90,7 +90,7 @@ export const api = {
       { signal },
     ),
   remove: (id: string) => request<{ ok: true }>(`/conversations/${id}`, { method: 'DELETE' }),
-  send: (id: string, body: { text: string; attachments: string[]; model: string; tools: string[] }) =>
+  send: (id: string, body: { text: string; attachments: string[]; tagged: string[]; model: string; tools: string[] }) =>
     request<{ userMessage: UiMessage; assistant: UiMessage; title: string }>(
       `/conversations/${id}/messages`,
       json('POST', body),
@@ -156,3 +156,8 @@ export function extOf(path: string): string {
 export function baseName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1)
 }
+
+const PICTURE = /\.(png|jpe?g|webp|gif)$/i
+export const isPicture = (path: string): boolean => PICTURE.test(path)
+/** most files one message can point at */
+export const MAX_TAGS = 8

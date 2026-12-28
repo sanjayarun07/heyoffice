@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  AtSign,
   Check,
   ChevronRight,
   Download,
@@ -12,7 +13,7 @@ import {
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { api, baseName, extOf, formatSize, type FileRef, type Step, type UiMessage } from './api'
+import { api, baseName, extOf, formatSize, isPicture, type FileRef, type Step, type UiMessage } from './api'
 
 const REMARK = [remarkGfm]
 
@@ -51,10 +52,14 @@ const FileCard = memo(function FileCard({
   conversationId,
   file,
   onPreview,
+  onTag,
+  tagged,
 }: {
   conversationId: string
   file: FileRef
   onPreview: (file: FileRef) => void
+  onTag: (file: FileRef) => void
+  tagged: boolean
 }) {
   const ext = extOf(file.path)
   if (PICTURES.has(ext))
@@ -74,6 +79,15 @@ const FileCard = memo(function FileCard({
         </button>
         <figcaption>
           <span className="file-name">{baseName(file.path)}</span>
+          <button
+            className={`tag-btn${tagged ? ' on' : ''}`}
+            aria-pressed={tagged}
+            title={tagged ? 'Remove from your message' : 'Refer to this image in your message'}
+            onClick={() => onTag(file)}
+          >
+            <AtSign size={14} />
+            {tagged ? 'Tagged' : 'Tag'}
+          </button>
           <a
             className="icon-btn"
             href={api.fileUrl(conversationId, file.path, file.mtime)}
@@ -158,11 +172,15 @@ const Message = memo(function Message({
   message,
   live,
   onPreview,
+  onTag,
+  taggedPaths,
 }: {
   conversationId: string
   message: UiMessage
   live: boolean
   onPreview: (file: FileRef) => void
+  onTag: (file: FileRef) => void
+  taggedPaths: Set<string>
 }) {
   if (message.role === 'user') {
     return (
@@ -174,6 +192,26 @@ const Message = memo(function Message({
                 <button className="chip" onClick={() => onPreview(a)}>
                   <Paperclip size={14} />
                   {baseName(a.path)}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {message.tagged?.length ? (
+          <ul className="tagged-row" aria-label="Tagged in this message">
+            {message.tagged.map((t) => (
+              <li key={t.path}>
+                <button
+                  className="tagged-thumb"
+                  onClick={() => onPreview(t)}
+                  title={baseName(t.path)}
+                  aria-label={`Open ${baseName(t.path)}`}
+                >
+                  {isPicture(t.path) ? (
+                    <img src={api.fileUrl(conversationId, t.path, t.mtime)} alt="" loading="lazy" decoding="async" />
+                  ) : (
+                    <FileIcon path={t.path} />
+                  )}
                 </button>
               </li>
             ))}
@@ -197,7 +235,14 @@ const Message = memo(function Message({
       {message.files?.length ? (
         <div className="files">
           {message.files.map((f) => (
-            <FileCard key={f.path} conversationId={conversationId} file={f} onPreview={onPreview} />
+            <FileCard
+              key={f.path}
+              conversationId={conversationId}
+              file={f}
+              onPreview={onPreview}
+              onTag={onTag}
+              tagged={taggedPaths.has(f.path)}
+            />
           ))}
         </div>
       ) : null}
@@ -218,12 +263,16 @@ export function MessageList({
   running,
   loading,
   onPreview,
+  onTag,
+  taggedPaths,
 }: {
   conversationId: string
   messages: UiMessage[]
   running: boolean
   loading: boolean
   onPreview: (file: FileRef) => void
+  onTag: (file: FileRef) => void
+  taggedPaths: Set<string>
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -257,6 +306,8 @@ export function MessageList({
             message={m}
             live={running && m.id === lastId}
             onPreview={onPreview}
+            onTag={onTag}
+            taggedPaths={taggedPaths}
           />
         ))}
       </div>

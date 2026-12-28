@@ -25,6 +25,7 @@ export function startRun(
   conv: Conversation,
   text: string,
   attachments: FileRef[],
+  tagged: FileRef[] = [],
 ): { userMessage: UiMessage; assistant: UiMessage } {
   if (runs.has(conv.id)) throw new HttpError(409, 'This conversation is still working on the last message')
 
@@ -33,6 +34,7 @@ export function startRun(
     role: 'user',
     text,
     ...(attachments.length ? { attachments } : {}),
+    ...(tagged.length ? { tagged } : {}),
   }
   const assistant: UiMessage = { id: randomUUID(), role: 'assistant', text: '' }
   if (conv.messages.length === 0) {
@@ -57,6 +59,7 @@ export function startRun(
         assistant,
         userText: text,
         attachments,
+        tagged,
         signal: run.abort.signal,
         emit,
       })

@@ -89,10 +89,13 @@ function forStorage(messages: LlmMessage[]): LlmMessage[] {
   )
 }
 
-function userContent(text: string, attachments: FileRef[]): string {
-  if (!attachments.length) return text
-  const list = attachments.map((a) => `- ${a.path}`).join('\n')
-  return `${text}\n\nFiles attached to this message (in the working folder):\n${list}`
+function userContent(text: string, attachments: FileRef[], tagged: FileRef[]): string {
+  let out = text
+  if (attachments.length)
+    out += `\n\nFiles attached to this message (in the working folder):\n${attachments.map((a) => `- ${a.path}`).join('\n')}`
+  if (tagged.length)
+    out += `\n\nFiles from this chat that the person tagged in this message, in the order they tagged them. "This", "these", "the first" and the like mean exactly these files. A tag picks one version on purpose, so use the tagged file itself even where a newer version of it exists:\n${tagged.map((a, i) => `${i + 1}. ${a.path}`).join('\n')}`
+  return out
 }
 
 export interface TurnInput {
@@ -100,6 +103,7 @@ export interface TurnInput {
   assistant: UiMessage
   userText: string
   attachments: FileRef[]
+  tagged: FileRef[]
   signal: AbortSignal
   emit: (event: StreamEvent) => void
 }
@@ -124,7 +128,7 @@ export async function runTurn(input: TurnInput): Promise<void> {
   }
 
   const history: LlmMessage[] = [...conv.llm]
-  history.push({ role: 'user', content: userContent(input.userText, input.attachments) })
+  history.push({ role: 'user', content: userContent(input.userText, input.attachments, input.tagged) })
   const persist = async (): Promise<void> => {
     conv.llm = forStorage(history)
     await saveConversation(conv)

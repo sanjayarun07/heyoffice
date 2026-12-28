@@ -33,7 +33,7 @@ Needs:
 | Storage | `server/store.ts` | one folder per conversation under `data/`, atomic JSON saves |
 | Models | `server/models.ts` | chat models read live from the gateway; Auto (the gateway's router) is the default |
 | Web tools | `server/tools/web.ts` | MCP server with `web_search` (gateway search) and `web_fetch` (public pages only) |
-| Image tools | `server/tools/images.ts` | MCP server with `generate_image`, `edit_image`, `view_image`; files saved in the chat's `images/` folder |
+| Image tools | `server/tools/images.ts` | MCP server with `generate_image`, `edit_image`, `list_images`, `view_image`; files saved in the chat's `images/` folder |
 | Previews | `server/preview.ts` | pages rendered to PNG, cached by file version |
 | Web app | `web/src` | React; sidebar, chat, composer, preview panel |
 
@@ -79,6 +79,12 @@ image models (`HEYOFFICE_IMAGE_MODEL`, default `gemini-flash-image`;
   so any earlier version can be edited again.
 - The assistant sees each new image once. Older ones drop out of its view to
   keep long chats small; it looks again with `view_image` when it needs to.
+- Tagging: the Tag button on an image, or the @ button in the message box,
+  attaches up to 8 of the chat's images to a message, in order, so "put the
+  first one on the second" is unambiguous.
+- History: each image's instruction and sources are recorded; the assistant
+  reads that list (`list_images`) to resolve references like "the one before
+  you added the star".
 - Attached images can be edited too. Up to 4 source images per edit, 20 MB each.
 
 ## Limits

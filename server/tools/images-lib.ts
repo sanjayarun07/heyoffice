@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const IMAGE_DIR = 'images'
@@ -206,4 +206,98 @@ export async function edit(
   } catch (err) {
     throw explain(err)
   }
+}
+
+// ---------- history ----------
+
+export interface ImageRecord {
+  path: string
+  how: 'generated' | 'edited'
+  prompt: string
+  /** the pictures an edit was made from */
+  sources?: string[]
+  at: number
+}
+
+/** Hidden, so it is neither a result shown in the chat nor a file the model can open by path. */
+const INDEX = join(IMAGE_DIR, '.index.json')
+const MAX_RECORDS = 500
+let indexQueue: Promise<void> = Promise.resolve()
+
+async function readIndex(root: string): Promise<ImageRecord[]> {
+  try {
+    const parsed = JSON.parse(await readFile(join(root, INDEX), 'utf8')) as unknown
+    return Array.isArray(parsed) ? (parsed as ImageRecord[]) : []
+  } catch {
+    // missing or damaged: the pictures themselves are still listed, only their history is lost
+    return []
+  }
+}
+
+/** One writer at a time within this process (there is one process per conversation); atomic on disk. */
+export function record(root: string, entry: ImageRecord): Promise<void> {
+  indexQueue = indexQueue
+    .catch(() => undefined)
+    .then(async () => {
+      const all = [...(await readIndex(root)), entry].slice(-MAX_RECORDS)
+      const tmp = join(root, IMAGE_DIR, `.index.${process.pid}.tmp`)
+      await writeFile(tmp, JSON.stringify(all))
+      await rename(tmp, join(root, INDEX))
+    })
+  return indexQueue
+}
+
+async function isImageFile(abs: string): Promise<boolean> {
+  const handle = await open(abs, 'r').catch(() => undefined)
+  if (!handle) return false
+  try {
+    const head = Buffer.alloc(16)
+    await handle.read(head, 0, 16, 0)
+    return !!sniff(head)
+  } finally {
+    await handle.close()
+  }
+}
+
+const PICTURE_NAME = /\.(png|jpe?g|webp|gif)$/i
+
+export interface ListedImage {
+  path: string
+  bytes: number
+  at: number
+  how: 'generated' | 'edited' | 'attached'
+  prompt?: string
+  sources?: string[]
+}
+
+/** Every picture in the chat, oldest first: those made here with how they were made, and those attached. */
+export async function listImages(root: string): Promise<ListedImage[]> {
+  const records = new Map((await readIndex(root)).map((r) => [r.path, r]))
+  const out: ListedImage[] = []
+  for (const dir of ['', IMAGE_DIR]) {
+    let names: string[]
+    try {
+      names = await readdir(join(root, dir))
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      if (name.startsWith('.') || !PICTURE_NAME.test(name)) continue
+      const path = dir ? `${dir}/${name}` : name
+      const info = await stat(join(root, path)).catch(() => undefined)
+      if (!info?.isFile() || info.size === 0) continue
+      const rec = records.get(path)
+      // an attached file is a picture by its first bytes, not its name
+      if (!rec && !(await isImageFile(join(root, path)))) continue
+      out.push({
+        path,
+        bytes: info.size,
+        at: rec?.at ?? info.mtimeMs,
+        how: rec?.how ?? 'attached',
+        prompt: rec?.prompt,
+        sources: rec?.sources,
+      })
+    }
+  }
+  return out.sort((a, b) => a.at - b.at)
 }

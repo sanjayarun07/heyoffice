@@ -1,5 +1,5 @@
 /**
- * Image tool server: `generate_image`, `edit_image` and `view_image` over MCP on stdio.
+ * Image tool server: `generate_image`, `edit_image`, `list_images` and `view_image` over MCP on stdio.
  *
  * HeyOffice starts one per conversation with the conversation's files folder as
  * the working directory; every image is read from and saved inside that folder.
@@ -16,7 +16,9 @@ import {
   SHAPES,
   edit,
   generate,
+  listImages,
   loadImage,
+  record,
   saveImage,
   stemFrom,
   stemOfPath,
@@ -36,6 +38,8 @@ const INSTRUCTIONS = [
   'The image model sees only the prompt you write and the pictures you pass, nothing of this conversation. Put everything it needs into the prompt: subject, setting, style, colours, composition, and any exact words that must appear, in quotes.',
   'When the person asks for a change to a picture ("make it darker", "remove the cup"), edit the file they mean, usually the newest one, and say what should change and what should stay as it is. Generating again from a description gives a different picture, which is rarely what they want.',
   'An edit never replaces its source: it is saved as the next version (name, name-2, name-3), so earlier versions stay available to go back to or branch from.',
+  'This chat keeps a history of its pictures. When the person refers to one loosely ("the second logo", "the one before you added the star", "the photo I sent"), list_images shows every picture in order with the instruction that produced it and what it was made from, which is how to tell them apart without guessing. Pictures the person tagged in a message are named in that message; use exactly those.',
+  'An edit can draw on several pictures at once: pass them all and say in the prompt what each one is for ("the first image is the product, the second is the background"). For a change with many parts, one clear instruction that lists every part usually works; if a result gets one part wrong, edit that result again for just that part.',
   'Results come back to you as a picture once. Later in a long chat older pictures are no longer in view; use view_image when you need to look at one again, including pictures the person attached.',
   `Saved pictures can be placed into documents by their path. Limits: up to ${MAX_INPUT_IMAGES} source pictures per edit, each at most ${MAX_INPUT_BYTES / 1048576} MB, PNG, JPEG, WebP or GIF.`,
 ].join('\n')
@@ -76,6 +80,13 @@ const TOOLS = [
     },
   },
   {
+    name: 'list_images',
+    description:
+      'List every image in this chat, oldest first: its path, whether it was generated, edited or attached, the instruction that produced it, and the images it was made from. Use it to work out which image the person means.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'view_image',
     description: 'Look at an image in this chat\'s files: one made earlier that is no longer in view, or one the person attached.',
     inputSchema: {
@@ -109,6 +120,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   const args = (request.params.arguments ?? {}) as Record<string, unknown>
   const name = request.params.name
   try {
+    if (name === 'list_images') {
+      const all = await listImages(ROOT)
+      if (!all.length) return { content: [{ type: 'text' as const, text: 'There are no images in this chat yet.' }] }
+      const lines = all.map((img, i) => {
+        const from = img.sources?.length ? ` from ${img.sources.join(', ')}` : ''
+        const prompt = img.prompt ? `: "${img.prompt.length > 240 ? `${img.prompt.slice(0, 240)}…` : img.prompt}"` : ''
+        return `${i + 1}. ${img.path} (${img.how}${from})${prompt}`
+      })
+      return { content: [{ type: 'text' as const, text: lines.join('\n') }] }
+    }
     if (name === 'view_image') {
       const path = typeof args.path === 'string' ? args.path.trim() : ''
       if (!path) return fail('path is required')
@@ -125,6 +146,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const shape: Shape = typeof args.shape === 'string' && args.shape in SHAPES ? (args.shape as Shape) : 'square'
       const image = await generate(GATEWAY_URL, key, GENERATE_MODEL, prompt, shape, extra.signal)
       const path = await saveImage(ROOT, stemFrom(args.file_name, prompt), image)
+      await record(ROOT, { path, how: 'generated', prompt, at: Date.now() })
       return shown(`Saved as ${path}`, image)
     }
 
@@ -137,6 +159,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const image = await edit(GATEWAY_URL, key, EDIT_MODEL, prompt, sources, extra.signal)
     const stem = typeof args.file_name === 'string' && args.file_name.trim() ? stemFrom(args.file_name, prompt) : stemOfPath(paths[0]!)
     const path = await saveImage(ROOT, stem, image)
+    await record(ROOT, { path, how: 'edited', prompt, sources: paths, at: Date.now() })
     return shown(`Saved as ${path} (from ${paths.join(', ')})`, image)
   } catch (err) {
     return fail((err as Error).message || 'The image request failed')

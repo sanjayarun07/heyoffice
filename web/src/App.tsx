@@ -1,7 +1,9 @@
 import { Menu, SquarePen } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  MAX_TAGS,
   api,
+  isPicture,
   listen,
   type AppConfig,
   type ConversationSummary,
@@ -39,6 +41,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const [banner, setBanner] = useState<string | null>(null)
   /** changes when the person moves to another conversation, not when a draft becomes one: the composer keeps its attachments */
   const [composerKey, setComposerKey] = useState(0)
+  /** files of this chat the person is pointing at in the message being written */
+  const [tags, setTags] = useState<FileRef[]>([])
 
   const activeRef = useRef(activeId)
   activeRef.current = activeId
@@ -185,6 +189,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       setMessages([])
       setRunning(false)
       setComposerKey((k) => k + 1)
+      setTags([])
       return
     }
     if (adopted.current === activeId) {
@@ -192,6 +197,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       return
     }
     setComposerKey((k) => k + 1)
+    setTags([])
     const controller = new AbortController()
     setLoading(true)
     setMessages([])
@@ -249,12 +255,13 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   }, [model, tools])
 
   const send = useCallback(
-    async (text: string, attachments: FileRef[]): Promise<boolean> => {
+    async (text: string, attachments: FileRef[], tagged: FileRef[] = []): Promise<boolean> => {
       try {
         const id = await ensureConversation()
         const started = await api.send(id, {
           text,
           attachments: attachments.map((a) => a.path),
+          tagged: tagged.map((a) => a.path),
           model,
           tools,
         })
@@ -273,6 +280,25 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     },
     [ensureConversation, model, tools, attach, refreshList],
   )
+
+  const toggleTag = useCallback((file: FileRef) => {
+    setTags((list) =>
+      list.some((t) => t.path === file.path)
+        ? list.filter((t) => t.path !== file.path)
+        : list.length >= MAX_TAGS
+          ? list
+          : [...list, file],
+    )
+  }, [])
+
+  /** every picture in this chat, newest first, for the tag picker */
+  const chatImages = useMemo(() => {
+    const byPath = new Map<string, FileRef>()
+    for (const m of messages)
+      for (const f of [...(m.attachments ?? []), ...(m.files ?? [])]) if (isPicture(f.path)) byPath.set(f.path, f)
+    return [...byPath.values()].reverse()
+  }, [messages])
+  const taggedPaths = useMemo(() => new Set(tags.map((t) => t.path)), [tags])
 
   const stop = useCallback(() => {
     const id = activeRef.current
@@ -364,6 +390,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             running={running}
             loading={loading}
             onPreview={openPreview}
+            onTag={toggleTag}
+            taggedPaths={taggedPaths}
           />
         )}
 
@@ -379,6 +407,11 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           onStop={stop}
           onUpload={upload}
           onError={setBanner}
+          tags={tags}
+          onTags={setTags}
+          onToggleTag={toggleTag}
+          images={chatImages}
+          conversationId={activeId}
         />
       </main>
       {preview && activeId && (

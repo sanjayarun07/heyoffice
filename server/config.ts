@@ -14,10 +14,6 @@ export const CONVERSATIONS_DIR = join(DATA_DIR, 'conversations')
 export const GENOFFICE_CLI =
   process.env.GENOFFICE_CLI ?? '/Applications/GenOffice.app/Contents/Resources/cli/genoffice'
 
-export const GATEWAY_URL = (process.env.GATEWAY_URL ?? 'https://gateway.heyopen.dev/v1').replace(
-  /\/+$/,
-  '',
-)
 
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 export const MAX_AGENT_STEPS = 80
@@ -37,6 +33,14 @@ function readEnvFile(path: string): Record<string, string> {
   }
   return out
 }
+
+/** The gateway address: the shell's HEYCHAT_GATEWAY_URL (or GATEWAY_URL), then this project's .env.local. */
+export const GATEWAY_URL = (
+  process.env.HEYCHAT_GATEWAY_URL ??
+  process.env.GATEWAY_URL ??
+  readEnvFile(join(PROJECT_ROOT, '.env.local')).HEYCHAT_GATEWAY_URL ??
+  'https://gateway.heyopen.dev/v1'
+).replace(/\/+$/, '')
 
 let cachedKey: string | undefined
 

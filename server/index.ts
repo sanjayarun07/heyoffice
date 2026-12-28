@@ -261,6 +261,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const body = await readJson<{
       text?: string
       attachments?: string[]
+      tagged?: string[]
       model?: string
       tools?: string[]
     }>(req)
@@ -279,7 +280,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (info?.isFile())
         attachments.push({ path: String(rel), size: info.size, mtime: info.mtimeMs, change: 'uploaded' })
     }
-    const started = startRun(conv, text, attachments)
+    const tagged: FileRef[] = []
+    for (const rel of [...new Set((body.tagged ?? []).map(String))].slice(0, 8)) {
+      const info = await stat(resolveInFiles(id, rel)).catch(() => undefined)
+      if (info?.isFile()) tagged.push({ path: rel, size: info.size, mtime: info.mtimeMs, change: 'uploaded' })
+    }
+    const started = startRun(conv, text, attachments, tagged)
     return send(res, 202, {
       userMessage: started.userMessage,
       assistant: started.assistant,

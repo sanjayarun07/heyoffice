@@ -1,6 +1,6 @@
-import { ArrowUp, FileText, Paperclip, Square, X } from 'lucide-react'
+import { ArrowUp, AtSign, Check, FileText, Paperclip, Square, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { baseName, type AppConfig, type FileRef } from './api'
+import { MAX_TAGS, api, baseName, type AppConfig, type FileRef } from './api'
 
 interface Props {
   config: AppConfig | null
@@ -9,10 +9,17 @@ interface Props {
   running: boolean
   onModel: (model: string) => void
   onTools: (tools: string[]) => void
-  onSend: (text: string, attachments: FileRef[]) => Promise<boolean>
+  onSend: (text: string, attachments: FileRef[], tagged: FileRef[]) => Promise<boolean>
   onStop: () => void
   onUpload: (file: File) => Promise<FileRef>
   onError: (message: string) => void
+  /** images of this chat the message points at; held by the app so image cards can add to it */
+  tags: FileRef[]
+  onTags: (tags: FileRef[]) => void
+  onToggleTag: (file: FileRef) => void
+  /** every image in this chat, newest first */
+  images: FileRef[]
+  conversationId: string | null
 }
 
 const MAX_BYTES = 50 * 1024 * 1024
@@ -28,6 +35,11 @@ export function Composer({
   onStop,
   onUpload,
   onError,
+  tags,
+  onTags,
+  onToggleTag,
+  images,
+  conversationId,
 }: Props) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<FileRef[]>([])
@@ -36,6 +48,22 @@ export function Composer({
   const [dragging, setDragging] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
+  const [tagMenu, setTagMenu] = useState(false)
+  const tagWrap = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!tagMenu) return
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !tagWrap.current?.contains(e.target as Node))
+        setTagMenu(false)
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [tagMenu])
 
   useEffect(() => {
     const el = area.current
@@ -76,15 +104,19 @@ export function Composer({
     if (!canSend) return
     const draft = text
     const files = attachments
+    const tagged = tags
     setSending(true)
     setText('')
     setAttachments([])
-    const ok = await onSend(draft.trim(), files)
+    onTags([])
+    setTagMenu(false)
+    const ok = await onSend(draft.trim(), files, tagged)
     setSending(false)
     if (!ok) {
       // nothing typed is lost when the send fails
       setText(draft)
       setAttachments(files)
+      onTags(tagged)
     }
   }
 
@@ -116,8 +148,23 @@ export function Composer({
           void addFiles([...e.dataTransfer.files])
         }}
       >
-        {(attachments.length > 0 || uploading > 0) && (
+        {(attachments.length > 0 || uploading > 0 || tags.length > 0) && (
           <ul className="attached">
+            {conversationId &&
+              tags.map((t) => (
+                <li key={`tag:${t.path}`} className="chip tag-chip">
+                  <img src={api.fileUrl(conversationId, t.path, t.mtime)} alt="" />
+                  <span className="chip-text">{baseName(t.path)}</span>
+                  <button
+                    type="button"
+                    className="chip-x"
+                    aria-label={`Remove tag ${baseName(t.path)}`}
+                    onClick={() => onToggleTag(t)}
+                  >
+                    <X size={14} />
+                  </button>
+                </li>
+              ))}
             {attachments.map((a) => (
               <li key={a.path} className="chip">
                 <FileText size={14} />
@@ -181,6 +228,58 @@ export function Composer({
           >
             <Paperclip size={18} />
           </button>
+          {conversationId && images.length > 0 && (
+            <div className="tag-wrap" ref={tagWrap}>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Tag an image from this chat"
+                title="Tag an image from this chat"
+                aria-expanded={tagMenu}
+                aria-haspopup="true"
+                onClick={() => setTagMenu((o) => !o)}
+              >
+                <AtSign size={18} />
+              </button>
+              {tagMenu && (
+                <div className="tag-menu" role="group" aria-label="Images in this chat">
+                  <p className="tag-menu-title">
+                    Tag images to refer to them ({tags.length}/{MAX_TAGS})
+                  </p>
+                  <ul className="tag-grid">
+                    {images.slice(0, 40).map((img) => {
+                      const on = tags.some((t) => t.path === img.path)
+                      return (
+                        <li key={img.path}>
+                          <button
+                            type="button"
+                            className={`tag-option${on ? ' on' : ''}`}
+                            aria-pressed={on}
+                            aria-label={baseName(img.path)}
+                            title={baseName(img.path)}
+                            disabled={!on && tags.length >= MAX_TAGS}
+                            onClick={() => onToggleTag(img)}
+                          >
+                            <img
+                              src={api.fileUrl(conversationId, img.path, img.mtime)}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
+                            />
+                            {on && (
+                              <span className="tag-check" aria-hidden="true">
+                                <Check size={12} />
+                              </span>
+                            )}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
           {config?.servers.map((s) => (
             <button
               key={s.id}

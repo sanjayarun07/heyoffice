@@ -3,7 +3,16 @@ import { readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadImage, resolveInside, saveImage, sniff, stemFrom, stemOfPath } from '../server/tools/images-lib'
+import {
+  listImages,
+  loadImage,
+  record,
+  resolveInside,
+  saveImage,
+  sniff,
+  stemFrom,
+  stemOfPath,
+} from '../server/tools/images-lib'
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)])
 const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(16)])
@@ -69,5 +78,34 @@ describe('loadImage and saveImage', () => {
     expect((await readdir(join(root, 'images'))).filter((n) => n.startsWith('.'))).toEqual([])
     // a different format still takes the next number
     expect(await saveImage(root, 'logo', { bytes: PNG, mimeType: 'image/png', ext: 'png' })).toBe('images/logo-6.png')
+  })
+})
+
+describe('image history', () => {
+  it('lists made and attached pictures in order, with how each was made', async () => {
+    const root = workspace()
+    const image = { bytes: JPG, mimeType: 'image/jpeg', ext: 'jpg' }
+    const a = await saveImage(root, 'logo', image)
+    const b = await saveImage(root, 'logo', image)
+    // written at the same moment, as parallel tool calls would: neither record may be lost
+    await Promise.all([
+      record(root, { path: a, how: 'generated', prompt: 'a blue door', at: 2_000_000_000_000 }),
+      record(root, { path: b, how: 'edited', prompt: 'make it red', sources: [a], at: 2_000_000_000_001 }),
+    ])
+    const all = await listImages(root)
+    expect(all.map((i) => [i.path, i.how])).toEqual([
+      ['photo.png', 'attached'],
+      ['images/logo.jpg', 'generated'],
+      ['images/logo-2.jpg', 'edited'],
+    ])
+    expect(all[2]!.sources).toEqual(['images/logo.jpg'])
+    // a text file with a picture's name is not listed as a picture's history, and hidden files never are
+    expect(all.some((i) => i.path.includes('.index') || i.path.includes('.previews'))).toBe(false)
+  })
+  it('still lists pictures when the history file is damaged', async () => {
+    const root = workspace()
+    await saveImage(root, 'x', { bytes: JPG, mimeType: 'image/jpeg', ext: 'jpg' })
+    writeFileSync(join(root, 'images', '.index.json'), '{broken')
+    expect((await listImages(root)).map((i) => i.path)).toContain('images/x.jpg')
   })
 })
