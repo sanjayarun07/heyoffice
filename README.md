@@ -126,7 +126,87 @@ context holding only the brief the lead wrote. The worker runs its own loop
 - Shared state is the chat's files folder, so the lead names the files each
   worker saves. A worker's progress shows in the chat as a step
   ("Agent · Scene 2 · generate video").
-- Code: `server/subagent.ts`.
+- A delegation can name a worker skill (below), which gives the worker the
+  playbook for that kind of piece on top of the brief.
+- Code: `server/subagent.ts`. The lead and the workers run the same loop,
+  `server/loop.ts`, tested against a scripted gateway in `tests/loop.test.ts`.
+
+## Skills (workflows)
+
+A skill is the playbook for one kind of work: `skills/<name>/SKILL.md`.
+
+```
+---
+name: video-production
+description: One line saying when this applies. This is all the model sees until it loads the skill.
+role: lead            # lead (default) or worker
+needs: media, images  # tool servers that must be on for the skill to be offered
+---
+The playbook, in Markdown (up to 12,000 characters).
+```
+
+- Only names and descriptions go into each turn; the assistant loads the full
+  text with `use_skill` when a request matches. Adding a workflow is adding a
+  folder: no code change and no restart (skills are read at the start of each turn).
+- `role: worker` skills are not loaded by the lead; a `delegate` call names one
+  and the worker starts with it.
+- A second folder can be added with `HEYOFFICE_SKILLS=/path`; a skill there
+  replaces a bundled one of the same name.
+- Bundled: `video-production`, `video-scene` (worker), `storyboard`,
+  `research-report`, `research-section` (worker), `pitch-deck`.
+- Tool servers keep the facts about their tools (limits, costs, what a result
+  means); how to run a whole job lives in skills.
+
+## Storage: data folder, or Postgres and object storage
+
+With nothing set, everything lives in the data folder (`data/`): accounts and
+sessions as JSON, each chat as a folder. That suits one machine.
+
+**Postgres** (accounts, sessions, sign-in limits, conversations): set
+`DATABASE_URL=postgres://user:pass@host:5432/db` (add `?sslmode=require` for a
+hosted database). Tables are created at start (`ho_users`, `ho_sessions`,
+`ho_failures`, `ho_conversations`).
+
+**Object storage** (the files of every chat), any S3-compatible service:
+
+```
+HEYOFFICE_S3_BUCKET=my-bucket
+HEYOFFICE_S3_ACCESS_KEY_ID=...        # or AWS_ACCESS_KEY_ID
+HEYOFFICE_S3_SECRET_ACCESS_KEY=...    # or AWS_SECRET_ACCESS_KEY
+HEYOFFICE_S3_REGION=us-east-1         # "auto" for Cloudflare R2
+HEYOFFICE_S3_ENDPOINT=https://...     # leave out for AWS S3; set for R2, GCS, MinIO
+HEYOFFICE_S3_PREFIX=heyoffice         # optional folder inside the bucket
+```
+
+The two are independent; either can be used alone. These go in the shell or in
+`.env.local`, like the other settings.
+
+How files work with object storage: the tools (document engine, ffmpeg) need
+real files, so each server keeps a working copy of a chat's folder under its
+data folder and reconciles it with the bucket: before a turn, after every
+round of tool calls, at the end of a turn, after an upload, and when a file is
+read and the chat has changed since. Local changes go up, changes made by
+another server come down, and a file changed on both sides keeps the local
+copy. Preview caches stay local. The data folder is then only a cache, and can
+be empty on a new machine.
+
+Moving an existing data folder over (safe to run twice; the folder is not changed):
+
+```
+DATABASE_URL=... HEYOFFICE_S3_BUCKET=... npm run migrate
+```
+
+Several servers on one database and bucket: a conversation records which
+server is running a turn in it, with a heartbeat, so a second server refuses a
+message for it (409) and shows it as working; if that server dies, the turn is
+marked interrupted after 90 seconds and any server can take the next message.
+Live progress of a turn is streamed only by the server running it, so a load
+balancer should keep a signed-in browser on one server (sticky sessions).
+Google sign-in must also start and finish on the same server.
+
+Not covered yet: a turn does not resume on another server after a crash (it is
+marked interrupted), working copies on local disk are not cleaned up, and each
+save writes the whole conversation.
 
 ## Limits
 

@@ -1,38 +1,49 @@
 import { MAX_TOOL_TEXT } from './config'
-import { streamCompletion } from './gateway'
-import type { ToolDef, ToolImage, Toolset } from './mcp'
-import type { LlmMessage } from './types'
+import { runLoop, type LoopOptions } from './loop'
+import type { ToolDef, Toolset } from './mcp'
+import type { Skill } from './skills'
 
 /** model rounds one worker may take; a piece of work that needs more was too big a piece */
 export const MAX_WORKER_ROUNDS = 30
 /** workers running at once across the whole app; further ones wait their turn */
 export const MAX_WORKERS = 4
 const MAX_REPORT = 6000
-const MAX_IMAGES_PER_ROUND = 8
-const MAX_IMAGE_BASE64 = 2_000_000
-const IMAGE_PLACEHOLDER = '[Images were shown here earlier.]'
 
 export const DELEGATE = 'delegate'
 
-export const DELEGATE_TOOL: ToolDef = {
-  type: 'function',
-  function: {
-    name: DELEGATE,
-    description:
-      'Hand one self-contained piece of work to a worker agent. The worker has the same tools and the same files folder as you, starts with no knowledge of this conversation, works through the piece on its own, and returns a short report. Several delegate calls made in the same step run at the same time.',
-    parameters: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'A few words naming the piece, shown to the person while it runs, such as "Scene 2: the delivery"' },
-        brief: {
-          type: 'string',
-          description:
-            'Everything the worker needs, since it sees nothing else: the goal of the piece and what it is part of, decisions already made (style, names, wording), the files to start from, the exact file names to produce, and what finished looks like.',
+export function delegateTool(workerSkills: Skill[]): ToolDef {
+  return {
+    type: 'function',
+    function: {
+      name: DELEGATE,
+      description:
+        'Hand one self-contained piece of work to a worker agent. The worker has the same tools and the same files folder as you, starts with no knowledge of this conversation, works through the piece on its own, and returns a short report. Several delegate calls made in the same step run at the same time.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: {
+            type: 'string',
+            description: 'A few words naming the piece, shown to the person while it runs, such as "Scene 2: the delivery"',
+          },
+          brief: {
+            type: 'string',
+            description:
+              'Everything the worker needs, since it sees nothing else: the goal of the piece and what it is part of, decisions already made (style, names, wording), the files to start from, the exact file names to produce, and what finished looks like.',
+          },
+          ...(workerSkills.length
+            ? {
+                skill: {
+                  type: 'string',
+                  enum: workerSkills.map((s) => s.name),
+                  description: 'Optional: a worker skill to start the worker with, when the piece is the kind of work it describes',
+                },
+              }
+            : {}),
         },
+        required: ['name', 'brief'],
       },
-      required: ['name', 'brief'],
     },
-  },
+  }
 }
 
 /** What the lead agent is told about delegating, appended to its system prompt. */
@@ -42,13 +53,15 @@ export const DELEGATE_NOTES = [
   'You stay the one who talks to the person: the plan, their approvals and the final assembly are yours. A worker\'s report is its own account of what it did; look at the files it names before building on them.',
 ].join('\n')
 
-function workerPrompt(instructions: Array<{ label: string; text: string }>): string {
+function workerPrompt(instructions: Array<{ label: string; text: string }>, skill?: Skill): string {
   return [
     'You are a worker agent in HeyOffice. A lead agent, which is the one talking with the person, has given you one piece of a larger job. You do not see their conversation: the brief in the first message is everything you have been told.',
+    `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. Your own knowledge stops earlier than that, so for anything that changes over time, search for what is current instead of assuming the year you remember.`,
     'You work in the same files folder as the lead and as other workers doing other pieces at the same moment. Save under the file names the brief gives, and leave files that are not part of your piece as they are.',
     'Do the piece completely, and look at what you made before reporting: a result the lead has to redo is worse than one that took another step. You cannot ask questions. Where the brief leaves something open, make the sensible choice and say what you chose.',
     `End with a short report, which is the only thing the lead reads from you: the paths of the files you produced, what each is, and anything that did not go as the brief asked. You have at most ${MAX_WORKER_ROUNDS} model rounds, and each tool result is cut at ${MAX_TOOL_TEXT.toLocaleString('en-US')} characters.`,
     ...instructions.map((i) => `Notes from the ${i.label} tool server:\n${i.text}`),
+    ...(skill ? [`The lead chose the "${skill.name}" playbook for this piece. Where it and the brief differ, the brief wins:\n${skill.body}`] : []),
   ].join('\n\n')
 }
 
@@ -83,12 +96,6 @@ async function slot(signal: AbortSignal): Promise<() => void> {
   }
 }
 
-function clip(text: string): string {
-  return text.length <= MAX_TOOL_TEXT
-    ? text
-    : `${text.slice(0, MAX_TOOL_TEXT)}\n[cut by the chat harness: ${text.length - MAX_TOOL_TEXT} more characters]`
-}
-
 function describe(name: string, args: Record<string, unknown>): string {
   const pretty = name.replace(/_/g, ' ')
   const target = [args.file_name, args.out, args.file, args.path, args.query, args.url].find(
@@ -101,9 +108,13 @@ export interface WorkerInput {
   model: string
   brief: string
   toolset: Toolset
+  /** a worker skill: the playbook for this kind of piece */
+  skill?: Skill
   signal: AbortSignal
   /** what the worker is doing right now, for the person watching */
   onProgress: (line: string) => void
+  /** replaced in tests */
+  complete?: LoopOptions['complete']
 }
 
 /**
@@ -115,111 +126,52 @@ export async function runWorker(input: WorkerInput): Promise<{ report: string; o
   input.onProgress('waiting for a free worker')
   const release = await slot(signal)
   try {
-    const messages: LlmMessage[] = [
-      { role: 'system', content: workerPrompt(toolset.instructions) },
-      { role: 'user', content: input.brief },
-    ]
-    let made = 0
     input.onProgress('starting')
-    for (let round = 0; round < MAX_WORKER_ROUNDS; round++) {
-      let completion
-      try {
-        completion = await streamCompletion({
-          model: input.model,
-          messages,
-          // workers do not delegate further: the lead holds the plan
-          tools: toolset.tools,
-          signal,
-          onText: () => undefined,
-        })
-      } catch (err) {
-        if (signal.aborted) throw err
-        return {
-          ok: false,
-          report: `The worker stopped after ${made} tool calls because the model request failed: ${(err as Error).message}. Files it had already saved are still in the folder.`,
-        }
-      }
-      const toolCalls = completion.toolCalls.map(({ index: _index, ...call }) => call)
-      messages.push({
-        role: 'assistant',
-        content: completion.text || null,
-        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-      })
-      if (!toolCalls.length) {
-        const report = completion.text.trim()
-        return {
-          ok: true,
-          report: report
-            ? report.slice(0, MAX_REPORT)
-            : `The worker finished after ${made} tool calls without writing a report; check the folder for what it made.`,
-        }
-      }
-
-      const prepared = toolCalls.map((call) => {
-        try {
-          const parsed = JSON.parse(call.function.arguments || '{}') as unknown
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
-            return { call, args: parsed as Record<string, unknown> }
-        } catch {
-          // reported to the model below
-        }
-        return { call, args: undefined }
-      })
-      const results: Array<{ text: string; images: ToolImage[] }> = []
-      const runOne = async (p: (typeof prepared)[number], i: number): Promise<void> => {
-        if (!p.args) {
-          results[i] = { text: 'Tool arguments were not a valid JSON object.', images: [] }
-          return
-        }
-        input.onProgress(describe(p.call.function.name, p.args))
-        try {
-          const outcome = await toolset.call(p.call.function.name, p.args, signal)
-          results[i] = {
+    let made = 0
+    let end
+    try {
+      end = await runLoop({
+        model: input.model,
+        system: { role: 'system', content: workerPrompt(toolset.instructions, input.skill) },
+        messages: [{ role: 'user', content: input.brief }],
+        // workers do not delegate further: the lead holds the plan
+        tools: toolset.tools,
+        maxRounds: MAX_WORKER_ROUNDS,
+        signal,
+        complete: input.complete,
+        isParallel: (name) => toolset.parallel(name),
+        onCallReady: (call) => input.onProgress(describe(call.name, call.args)),
+        execute: async (call) => {
+          const outcome = await toolset.call(call.name, call.args, signal)
+          return {
             text: outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.'),
             images: outcome.images,
+            isError: outcome.isError,
           }
-        } catch (err) {
-          if (signal.aborted) throw err
-          results[i] = { text: `Tool call failed: ${(err as Error).message}`, images: [] }
-        }
-        made++
+        },
+        onCallDone: () => {
+          made++
+        },
+        afterRound: async () => input.onProgress('deciding the next step'),
+      })
+    } catch (err) {
+      if (signal.aborted) throw err
+      return {
+        ok: false,
+        report: `The worker stopped after ${made} tool calls because the model request failed: ${(err as Error).message}. Files it had already saved are still in the folder.`,
       }
-      if (prepared.length > 1 && prepared.every((p) => p.args && toolset.parallel(p.call.function.name))) {
-        const settled = await Promise.allSettled(prepared.map(runOne))
-        const failed = settled.find((r) => r.status === 'rejected')
-        if (failed) throw (failed as PromiseRejectedResult).reason
-      } else {
-        for (const [i, p] of prepared.entries()) await runOne(p, i)
-      }
-
-      const images: ToolImage[] = []
-      for (const [i, p] of prepared.entries()) {
-        const done = results[i]!
-        for (const img of done.images)
-          if (images.length < MAX_IMAGES_PER_ROUND && img.data.length <= MAX_IMAGE_BASE64) images.push(img)
-        messages.push({ role: 'tool', tool_call_id: p.call.id, content: clip(done.text) })
-      }
-      if (images.length) {
-        // one set of pictures in view at a time, as for the lead
-        for (const m of messages)
-          if (m.role === 'user' && Array.isArray(m.content) && m.content.some((part) => part.type === 'image_url'))
-            m.content = IMAGE_PLACEHOLDER
-        messages.push({
-          role: 'user',
-          content: [
-            { type: 'text', text: 'The images returned by the tool calls above:' },
-            ...images.map((img) => ({
-              type: 'image_url' as const,
-              image_url: { url: `data:${img.mimeType};base64,${img.data}` },
-            })),
-          ],
-        })
-      }
-      input.onProgress('deciding the next step')
     }
+    if (end.reason === 'rounds')
+      return {
+        ok: false,
+        report: `The worker used all ${MAX_WORKER_ROUNDS} of its model rounds (${made} tool calls) without finishing. Files it saved are in the folder; the piece may need to be split smaller.`,
+      }
+    const report = end.text.trim()
     return {
-      ok: false,
-      report: `The worker used all ${MAX_WORKER_ROUNDS} of its model rounds (${made} tool calls) without finishing. Files it saved are in the folder; the piece may need to be split smaller.`,
+      ok: true,
+      report: report
+        ? report.slice(0, MAX_REPORT)
+        : `The worker finished after ${made} tool calls without writing a report; check the folder for what it made.`,
     }
   } finally {
     release()

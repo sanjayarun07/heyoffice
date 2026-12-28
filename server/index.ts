@@ -27,6 +27,8 @@ import {
 import { SERVERS, callGenOffice, closeAll, closeConversation } from './mcp'
 import { defaultModel, findModel, getModels } from './models'
 import { getPreview, previewImagePath } from './preview'
+import { db } from './db'
+import { removeRemoteFiles, syncFiles } from './filesync'
 import { isRunning, startRun, stopRun, subscribe } from './runs'
 import {
   HttpError,
@@ -37,11 +39,12 @@ import {
   getOwned,
   listConversations,
   resolveInFiles,
+  runningElsewhere,
   safeUploadName,
   saveConversation,
   scanFiles,
 } from './store'
-import type { FileRef } from './types'
+import type { FileRef, Conversation } from './types'
 
 const MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8',
@@ -238,7 +241,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   // everything below belongs to a signed-in account
   const user = await requireUser(req)
   const legacy = (await legacyOwnerId()) === user.id
-  const owned = (conversationId: string) => getOwned(conversationId, user.id, legacy)
+  const owned = async (conversationId: string): Promise<Conversation> => {
+    const conv = await getOwned(conversationId, user.id, legacy)
+    // with object storage, make sure this machine's copy of the chat's files is current (checked at most once a minute)
+    await syncFiles(conversationId, { quiet: true, stamp: conv.updatedAt, busyElsewhere: runningElsewhere(conversationId) })
+    return conv
+  }
 
   if (parts[1] === 'config' && method === 'GET') {
     const { models, live } = await getModels()
@@ -277,7 +285,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (method === 'GET') {
       const conv = await owned(id)
       const files = [...(await scanFiles(id))].map(([path, s]) => ({ path, ...s }))
-      return send(res, 200, { conversation: publicView(conv), running: isRunning(id), files })
+      return send(res, 200, { conversation: publicView(conv), running: isRunning(id) || runningElsewhere(id), files })
     }
     if (method === 'PATCH') {
       const body = await readJson<{ title?: string; model?: string; tools?: string[] }>(req)
@@ -295,6 +303,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       await owned(id)
       stopRun(id)
       await closeConversation(id)
+      await removeRemoteFiles(id).catch((err: Error) => console.error(`[files ${id}] remote delete failed: ${err.message}`))
       await deleteConversation(id)
       return send(res, 200, { ok: true })
     }
@@ -329,7 +338,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       const info = await stat(resolveInFiles(id, rel)).catch(() => undefined)
       if (info?.isFile()) tagged.push({ path: rel, size: info.size, mtime: info.mtimeMs, change: 'uploaded' })
     }
-    const started = startRun(conv, text, attachments, tagged)
+    const started = await startRun(conv, text, attachments, tagged)
     return send(res, 202, {
       userMessage: started.userMessage,
       assistant: started.assistant,
@@ -397,6 +406,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       throw err
     }
     const info = await stat(join(dir, name))
+    void syncFiles(id, { force: true, quiet: true })
     const file: FileRef = { path: name, size: info.size, mtime: info.mtimeMs, change: 'uploaded' }
     return send(res, 201, { file })
   }
@@ -476,14 +486,21 @@ const server = createServer((req, res) => {
   })()
 })
 
+// a database that cannot be reached stops the server here, not on the first request
+const backend = await db().catch((err: Error) => {
+  console.error(`Cannot reach the database: ${err.message}`)
+  process.exit(1)
+})
+
 server.listen(PORT, HOST, () => {
-  console.log(`heyoffice server on http://${HOST}:${PORT}`)
+  console.log(`heyoffice server on http://${HOST}:${PORT} (state: ${backend.kind === 'postgres' ? 'Postgres' : 'data folder'})`)
   if (!gatewayKey()) console.warn('No gateway key found: chats will fail until HEYCHAT_GATEWAY_KEY is set.')
 })
 
 async function shutdown(): Promise<void> {
   server.close()
   await closeAll()
+  await backend.close().catch(() => undefined)
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

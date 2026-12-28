@@ -1,0 +1,200 @@
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import pg from 'pg'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { fileBackend, postgresBackend, RUN_STALE_MS, type Backend, type User } from '../server/db'
+import type { Conversation } from '../server/types'
+
+// A local test database, e.g. `createdb heyoffice_test`. Without one the Postgres half is skipped.
+const URL = process.env.TEST_DATABASE_URL ?? 'postgres:///heyoffice_test'
+
+async function reachable(): Promise<boolean> {
+  if (!/test/.test(URL)) return false // these tests drop tables: only ever in a database named for testing
+  const client = new pg.Client({ connectionString: URL, connectionTimeoutMillis: 2000 })
+  try {
+    await client.connect()
+    await client.query('drop table if exists ho_sessions, ho_failures, ho_conversations, ho_users')
+    return true
+  } catch {
+    return false
+  } finally {
+    await client.end().catch(() => undefined)
+  }
+}
+
+const havePostgres = await reachable()
+
+const user = (n: number, extra: Partial<User> = {}): User => ({
+  id: `user-${n}`,
+  email: `u${n}@example.test`,
+  name: `User ${n}`,
+  createdAt: 1000 + n,
+  ...extra,
+})
+const conv = (id: string, userId: string | undefined, extra: Partial<Conversation> = {}): Conversation => ({
+  id,
+  userId,
+  title: 'Chat',
+  model: 'auto-model',
+  tools: ['web'],
+  createdAt: 1,
+  updatedAt: 1,
+  messages: [],
+  llm: [],
+  ...extra,
+})
+const FAR = Date.now() + 86_400_000
+const ID = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+function suite(name: string, make: () => Promise<Backend>, enabled: boolean): void {
+  describe.skipIf(!enabled)(`storage backend: ${name}`, () => {
+    let b: Backend
+    beforeAll(async () => {
+      b = await make()
+    })
+    afterAll(async () => {
+      await b?.close()
+    })
+
+    it('keeps accounts, one per email', async () => {
+      expect(await b.userCount()).toBe(0)
+      expect(await b.firstUserId()).toBeUndefined()
+      expect(await b.insertUser(user(2, { password: { salt: 's', hash: 'h' } }))).toBe(true)
+      expect(await b.insertUser(user(1, { googleSub: 'g-1' }))).toBe(true)
+      expect(await b.insertUser({ ...user(3), email: 'u1@example.test' })).toBe(false)
+      expect(await b.userCount()).toBe(2)
+      expect(await b.firstUserId()).toBe('user-1')
+      expect(await b.userByEmail('u2@example.test')).toEqual(user(2, { password: { salt: 's', hash: 'h' } }))
+      expect(await b.userByGoogleSub('g-1')).toEqual(user(1, { googleSub: 'g-1' }))
+      expect(await b.userById('nobody')).toBeUndefined()
+      // taking the password off and linking Google
+      await b.updateUser(user(2, { googleSub: 'g-2' }))
+      expect(await b.userById('user-2')).toEqual(user(2, { googleSub: 'g-2' }))
+    })
+
+    it('refuses two sign-ups for one email arriving together', async () => {
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, i) => b.insertUser({ ...user(100 + i), email: 'race@example.test' })),
+      )
+      expect(results.filter(Boolean)).toHaveLength(1)
+    })
+
+    it('keeps sessions and ends them', async () => {
+      await b.putSession('t1', { userId: 'user-1', expiresAt: FAR + 5 })
+      await b.putSession('t2', { userId: 'user-1', expiresAt: FAR + 6 })
+      await b.putSession('t3', { userId: 'user-2', expiresAt: FAR + 7 })
+      expect(await b.getSession('t1')).toEqual({ userId: 'user-1', expiresAt: FAR + 5 })
+      await b.deleteSession('t1')
+      expect(await b.getSession('t1')).toBeUndefined()
+      await b.deleteSessionsOf('user-1')
+      expect(await b.getSession('t2')).toBeUndefined()
+      expect(await b.getSession('t3')).toEqual({ userId: 'user-2', expiresAt: FAR + 7 })
+    })
+
+    it('counts failed sign-ins inside the window', async () => {
+      const now = Date.now()
+      await b.recordFailure('e:a', now - 2000)
+      await b.recordFailure('e:a', now)
+      await b.recordFailure('e:b', now)
+      expect(await b.failures('e:a', now - 1000)).toBe(1)
+      expect(await b.failures('e:a', 0)).toBe(2)
+      await b.clearFailures('e:a')
+      expect(await b.failures('e:a', 0)).toBe(0)
+      expect(await b.failures('e:b', 0)).toBe(1)
+    })
+
+    it('keeps conversations by owner, with text a database could choke on', async () => {
+      const nasty = 'nul:\u0000 quote:" backslash:\\ emoji:😀 line:\n lone surrogate:\ud800'
+      await b.writeConversation(conv(ID(1), 'user-1', { updatedAt: 10 }), true)
+      await b.writeConversation(conv(ID(2), 'user-2', { updatedAt: 20 }), true)
+      await b.writeConversation(conv(ID(3), undefined, { updatedAt: 30 }), true)
+      const mine = conv(ID(1), 'user-1', {
+        title: 'Renamed',
+        updatedAt: 40,
+        messages: [{ id: 'm', role: 'user', text: nasty }],
+        llm: [{ role: 'tool', tool_call_id: 'c', content: nasty }],
+      })
+      await b.writeConversation(mine, false)
+      expect((await b.readConversation(ID(1)))?.conv).toEqual(mine)
+      expect((await b.listConversations('user-1', false)).map((c) => [c.id, c.title, c.updatedAt])).toEqual([
+        [ID(1), 'Renamed', 40],
+      ])
+      expect((await b.listConversations('user-1', true)).map((c) => c.id).sort()).toEqual([ID(1), ID(3)])
+      expect(await b.readConversation(ID(9))).toBeUndefined()
+      await b.removeConversation(ID(2))
+      expect(await b.readConversation(ID(2))).toBeUndefined()
+      expect(await b.listConversations('user-2', false)).toEqual([])
+    })
+
+    it('holds a large conversation', async () => {
+      const big = conv(ID(4), 'user-1', { llm: Array.from({ length: 200 }, (_, i) => ({ role: 'tool', tool_call_id: `c${i}`, content: 'x'.repeat(20_000) })) })
+      await b.writeConversation(big, true)
+      const t = Date.now()
+      const back = (await b.readConversation(ID(4)))!.conv
+      expect(back.llm).toHaveLength(200)
+      expect(Date.now() - t).toBeLessThan(2000)
+    })
+  })
+}
+
+suite('files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-db-'))
+  return fileBackend(dir, join(dir, 'conversations'))
+}, true)
+suite('postgres', () => postgresBackend(URL), havePostgres)
+
+describe.skipIf(!havePostgres)('postgres only', () => {
+  let a: Backend
+  let b: Backend
+  beforeAll(async () => {
+    a = await postgresBackend(URL)
+    b = await postgresBackend(URL) // a second server process on the same database
+    await a.writeConversation(conv(ID(50), 'user-1'), true)
+  })
+  afterAll(async () => {
+    await a?.close()
+    await b?.close()
+  })
+
+  it('lets one process at a time run a turn in a conversation', async () => {
+    expect(await a.claimRun(ID(50), 'proc-a')).toBe(true)
+    expect(await a.claimRun(ID(50), 'proc-a')).toBe(true)
+    expect(await b.claimRun(ID(50), 'proc-b')).toBe(false)
+    expect((await b.readConversation(ID(50)))?.busy).toBe('proc-a')
+    await b.releaseRun(ID(50), 'proc-b') // not the holder: changes nothing
+    expect((await b.readConversation(ID(50)))?.busy).toBe('proc-a')
+    await a.releaseRun(ID(50), 'proc-a')
+    expect((await b.readConversation(ID(50)))?.busy).toBeUndefined()
+    expect(await b.claimRun(ID(50), 'proc-b')).toBe(true)
+    await b.releaseRun(ID(50), 'proc-b')
+  })
+
+  it('gives one winner when two processes claim together, and takes over from a dead one', async () => {
+    const both = await Promise.all([a.claimRun(ID(50), 'proc-a'), b.claimRun(ID(50), 'proc-b')])
+    expect(both.filter(Boolean)).toHaveLength(1)
+    const client = new pg.Client({ connectionString: URL })
+    await client.connect()
+    await client.query('update ho_conversations set run_beat = $1 where id = $2', [Date.now() - RUN_STALE_MS - 1000, ID(50)])
+    await client.end()
+    expect((await a.readConversation(ID(50)))?.busy).toBeUndefined()
+    expect(await b.claimRun(ID(50), 'proc-c')).toBe(true)
+  })
+
+  it('does not bring back a conversation deleted by another process', async () => {
+    await a.writeConversation(conv(ID(51), 'user-1'), true)
+    await b.removeConversation(ID(51))
+    await a.writeConversation(conv(ID(51), 'user-1', { title: 'late save' }), false)
+    expect(await a.readConversation(ID(51))).toBeUndefined()
+  })
+
+  it('creates its tables when two processes start together', async () => {
+    const c = new pg.Client({ connectionString: URL })
+    await c.connect()
+    await c.query('drop table if exists ho_sessions, ho_failures, ho_conversations, ho_users')
+    await c.end()
+    const started = await Promise.all([postgresBackend(URL), postgresBackend(URL), postgresBackend(URL)])
+    expect(await started[0]!.userCount()).toBe(0)
+    await Promise.all(started.map((s) => s.close()))
+  })
+})

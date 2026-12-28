@@ -1,20 +1,10 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { join } from 'node:path'
-import { DATA_DIR, PROJECT_ROOT } from './config'
+import { setting } from './config'
+import { db, type User } from './db'
 import { HttpError } from './store'
 
-export interface User {
-  id: string
-  email: string
-  name: string
-  createdAt: number
-  /** absent for an account that signs in with Google only */
-  password?: { salt: string; hash: string }
-  googleSub?: string
-}
+export type { User } from './db'
 
 export interface PublicUser {
   id: string
@@ -22,13 +12,6 @@ export interface PublicUser {
   name: string
 }
 
-interface Session {
-  userId: string
-  expiresAt: number
-}
-
-const USERS_FILE = join(DATA_DIR, 'users.json')
-const SESSIONS_FILE = join(DATA_DIR, 'sessions.json')
 const SESSION_COOKIE = 'ho_session'
 const OAUTH_COOKIE = 'ho_oauth'
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000
@@ -36,21 +19,6 @@ const OAUTH_MS = 10 * 60 * 1000
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const MIN_PASSWORD = 8
 const MAX_PASSWORD = 200
-
-/** Values from the shell first, then this project's .env.local. Read once. */
-const fileEnv: Record<string, string> = {}
-{
-  const file = join(PROJECT_ROOT, '.env.local')
-  if (existsSync(file)) {
-    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
-      const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/.exec(line)
-      if (m) fileEnv[m[1]!] = m[2]!.replace(/^["']|["']$/g, '')
-    }
-  }
-}
-function setting(name: string): string | undefined {
-  return process.env[name] || fileEnv[name] || undefined
-}
 
 export const PUBLIC_URL = setting('HEYOFFICE_PUBLIC_URL')?.replace(/\/+$/, '')
 const SECURE_COOKIES = PUBLIC_URL?.startsWith('https://') ?? false
@@ -80,52 +48,6 @@ function domainMessage(): string {
 
 export const googleEnabled = !!(GOOGLE_ID && GOOGLE_SECRET)
 
-// ---------- storage ----------
-
-let users: User[] | undefined
-let sessions: Map<string, Session> | undefined
-const writeQueue = new Map<string, Promise<void>>()
-
-async function readJson<T>(file: string, fallback: T): Promise<T> {
-  try {
-    return JSON.parse(await readFile(file, 'utf8')) as T
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback
-    // a damaged accounts file must stop the server from quietly starting with no accounts
-    throw new Error(`Cannot read ${file}: ${(err as Error).message}`)
-  }
-}
-
-/** Atomic and serialized per file: a crash never leaves half a file, two writes never interleave. */
-function persist(file: string, value: unknown): Promise<void> {
-  const body = JSON.stringify(value)
-  const next = (writeQueue.get(file) ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(async () => {
-      await mkdir(DATA_DIR, { recursive: true })
-      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-      await writeFile(tmp, body, { mode: 0o600 })
-      await rename(tmp, file)
-    })
-  writeQueue.set(file, next)
-  return next
-}
-
-async function loadUsers(): Promise<User[]> {
-  return (users ??= await readJson<User[]>(USERS_FILE, []))
-}
-
-async function loadSessions(): Promise<Map<string, Session>> {
-  if (sessions) return sessions
-  const stored = await readJson<Record<string, Session>>(SESSIONS_FILE, {})
-  const now = Date.now()
-  sessions = new Map(Object.entries(stored).filter(([, s]) => s.expiresAt > now))
-  return sessions
-}
-
-const saveUsers = (): Promise<void> => persist(USERS_FILE, users ?? [])
-const saveSessions = (): Promise<void> => persist(SESSIONS_FILE, Object.fromEntries(sessions ?? []))
-
 export function toPublic(user: User): PublicUser {
   return { id: user.id, email: user.email, name: user.name }
 }
@@ -134,9 +56,11 @@ export function toPublic(user: User): PublicUser {
  * Conversations made before accounts existed belong to the first account
  * created, so nothing is lost when sign-in is switched on.
  */
+let firstUser: string | undefined
+
 export async function legacyOwnerId(): Promise<string | undefined> {
-  const list = await loadUsers()
-  return list.length ? list.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b)).id : undefined
+  // the oldest account never changes once there is one, and this is asked on every request
+  return (firstUser ??= await (await db()).firstUserId())
 }
 
 // ---------- passwords ----------
@@ -169,22 +93,13 @@ const ATTEMPT_WINDOW_MS = 15 * 60 * 1000
 const MAX_ATTEMPTS = 8
 /** per address rather than per account: higher, because a whole office can share one address */
 const MAX_ATTEMPTS_PER_IP = 40
-const attempts = new Map<string, number[]>()
 
-function tooMany(key: string, max: number): boolean {
-  const now = Date.now()
-  const recent = (attempts.get(key) ?? []).filter((t) => now - t < ATTEMPT_WINDOW_MS)
-  if (recent.length) attempts.set(key, recent)
-  else attempts.delete(key)
-  return recent.length >= max
+async function tooMany(key: string, max: number): Promise<boolean> {
+  return (await (await db()).failures(key, Date.now() - ATTEMPT_WINDOW_MS)) >= max
 }
 
-function recordFailure(key: string): void {
-  const list = attempts.get(key) ?? []
-  list.push(Date.now())
-  attempts.set(key, list)
-  // bounded: a flood of made-up emails cannot grow this without limit
-  if (attempts.size > 10_000) attempts.delete(attempts.keys().next().value as string)
+async function recordFailure(key: string): Promise<void> {
+  await (await db()).recordFailure(key, Date.now())
 }
 
 // ---------- cookies and sessions ----------
@@ -219,24 +134,22 @@ const tokenHash = (token: string): string => createHash('sha256').update(token).
 
 async function startSession(res: ServerResponse, user: User): Promise<void> {
   const token = randomBytes(32).toString('base64url')
-  ;(await loadSessions()).set(tokenHash(token), { userId: user.id, expiresAt: Date.now() + SESSION_MS })
-  await saveSessions()
+  await (await db()).putSession(tokenHash(token), { userId: user.id, expiresAt: Date.now() + SESSION_MS })
   appendCookie(res, cookie(SESSION_COOKIE, token, SESSION_MS))
 }
 
 export async function currentUser(req: IncomingMessage): Promise<User | undefined> {
   const token = parseCookies(req)[SESSION_COOKIE]
   if (!token) return undefined
-  const all = await loadSessions()
+  const store = await db()
   const key = tokenHash(token)
-  const session = all.get(key)
+  const session = await store.getSession(key)
   if (!session) return undefined
   if (session.expiresAt <= Date.now()) {
-    all.delete(key)
-    void saveSessions()
+    void store.deleteSession(key).catch(() => undefined)
     return undefined
   }
-  const user = (await loadUsers()).find((u) => u.id === session.userId)
+  const user = await store.userById(session.userId)
   return user && domainAllowed(user.email) ? user : undefined
 }
 
@@ -248,21 +161,15 @@ export async function requireUser(req: IncomingMessage): Promise<User> {
 
 export async function signOut(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const token = parseCookies(req)[SESSION_COOKIE]
-  if (token && (await loadSessions()).delete(tokenHash(token))) await saveSessions()
+  if (token) await (await db()).deleteSession(tokenHash(token))
   appendCookie(res, cookie(SESSION_COOKIE, '', 0))
-}
-
-async function endSessionsOf(userId: string): Promise<void> {
-  const all = await loadSessions()
-  for (const [key, s] of all) if (s.userId === userId) all.delete(key)
-  await saveSessions()
 }
 
 // ---------- email and password ----------
 
 export async function signupState(): Promise<{ open: boolean; needsCode: boolean; password: boolean }> {
   // the first account can always be created: without it nobody could get in
-  const first = (await loadUsers()).length === 0
+  const first = (await (await db()).userCount()) === 0
   const open = first || SIGNUP_OPEN
   return {
     open,
@@ -305,22 +212,19 @@ export async function signUp(
   if (password.length < MIN_PASSWORD)
     throw new HttpError(400, `Use a password of at least ${MIN_PASSWORD} characters`)
   if (password.length > MAX_PASSWORD) throw new HttpError(400, 'That password is too long')
-  const list = await loadUsers()
-  if (list.some((u) => u.email === email))
-    throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
-  const hashed = await hashPassword(password)
-  // checked again after the slow hash: two sign-ups for one email must not both get through
-  if (list.some((u) => u.email === email))
+  const store = await db()
+  if (await store.userByEmail(email))
     throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
   const user: User = {
     id: randomUUID(),
     email,
     name: cleanName(body.name, email),
     createdAt: Date.now(),
-    password: hashed,
+    password: await hashPassword(password),
   }
-  list.push(user)
-  await saveUsers()
+  // the insert itself refuses a second account for one email, however close together two sign-ups arrive
+  if (!(await store.insertUser(user)))
+    throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
   await startSession(res, user)
   return toPublic(user)
 }
@@ -333,16 +237,17 @@ export async function signIn(
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : ''
   const password = typeof body.password === 'string' ? body.password.slice(0, MAX_PASSWORD) : ''
   const keys = [`e:${email}`, `i:${ip}`]
-  if (tooMany(keys[0]!, MAX_ATTEMPTS) || tooMany(keys[1]!, MAX_ATTEMPTS_PER_IP))
+  if ((await tooMany(keys[0]!, MAX_ATTEMPTS)) || (await tooMany(keys[1]!, MAX_ATTEMPTS_PER_IP)))
     throw new HttpError(429, 'Too many attempts. Wait 15 minutes and try again.')
-  const user = (await loadUsers()).find((u) => u.email === email)
+  const store = await db()
+  const user = await store.userByEmail(email)
   // the same work and the same answer whether or not the account exists
   const ok = await verifyPassword(password, user?.password ?? DUMMY)
   if (!user?.password || !ok) {
-    keys.forEach(recordFailure)
+    await Promise.all(keys.map(recordFailure))
     throw new HttpError(401, 'Email or password is incorrect')
   }
-  attempts.delete(`e:${email}`)
+  await store.clearFailures(`e:${email}`)
   // an account from before the domain rule, or from a domain since removed, no longer gets in
   if (!domainAllowed(user.email)) throw new HttpError(403, domainMessage())
   await startSession(res, user)
@@ -469,21 +374,22 @@ export async function googleCallback(
     now: Date.now(),
   })
 
-  const list = await loadUsers()
-  let user = list.find((u) => u.googleSub === who.sub)
+  const store = await db()
+  let user = await store.userByGoogleSub(who.sub)
   if (!user) {
-    const byEmail = list.find((u) => u.email === who.email)
+    const byEmail = await store.userByEmail(who.email)
     if (byEmail) {
       // Google has verified this address; a password set on it never was. The Google owner keeps the
       // account, and the unverified password and any sessions made with it are dropped.
       byEmail.googleSub = who.sub
-      if (byEmail.password) {
-        delete byEmail.password
-        await endSessionsOf(byEmail.id)
-      }
+      const hadPassword = !!byEmail.password
+      delete byEmail.password
+      await store.updateUser(byEmail)
+      if (hadPassword) await store.deleteSessionsOf(byEmail.id)
       user = byEmail
     } else {
-      if (!(await signupState()).open || SIGNUP_CODE && list.length > 0)
+      const count = await store.userCount()
+      if (!(await signupState()).open || (SIGNUP_CODE && count > 0))
         throw new HttpError(403, 'There is no HeyOffice account for that Google address, and new accounts are by invitation.')
       user = {
         id: randomUUID(),
@@ -492,9 +398,12 @@ export async function googleCallback(
         createdAt: Date.now(),
         googleSub: who.sub,
       }
-      list.push(user)
+      // two callbacks for one new address at once: the second finds the account the first made
+      if (!(await store.insertUser(user))) {
+        user = await store.userByEmail(who.email)
+        if (!user) throw new HttpError(500, 'Could not create the account. Try again.')
+      }
     }
-    await saveUsers()
   }
   await startSession(res, user)
 }

@@ -1,0 +1,427 @@
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import pg from 'pg'
+import { CONVERSATIONS_DIR, DATA_DIR, setting } from './config'
+import type { Conversation, ConversationSummary } from './types'
+
+/**
+ * Where accounts, sessions and conversations are kept. Two backends answer the
+ * same questions: JSON files in the data folder (one machine, nothing to set
+ * up), and Postgres (DATABASE_URL), which several server processes can share.
+ */
+
+export interface User {
+  id: string
+  email: string
+  name: string
+  createdAt: number
+  /** absent for an account that signs in with Google only */
+  password?: { salt: string; hash: string }
+  googleSub?: string
+}
+
+export interface StoredSession {
+  userId: string
+  expiresAt: number
+}
+
+export interface Backend {
+  kind: 'files' | 'postgres'
+
+  userCount(): Promise<number>
+  userById(id: string): Promise<User | undefined>
+  userByEmail(email: string): Promise<User | undefined>
+  userByGoogleSub(sub: string): Promise<User | undefined>
+  /** the oldest account */
+  firstUserId(): Promise<string | undefined>
+  /** false when an account with that email already exists */
+  insertUser(user: User): Promise<boolean>
+  updateUser(user: User): Promise<void>
+
+  putSession(tokenHash: string, session: StoredSession): Promise<void>
+  getSession(tokenHash: string): Promise<StoredSession | undefined>
+  deleteSession(tokenHash: string): Promise<void>
+  deleteSessionsOf(userId: string): Promise<void>
+
+  /** failed sign-ins under this key since the given time */
+  failures(key: string, since: number): Promise<number>
+  recordFailure(key: string, at: number): Promise<void>
+  clearFailures(key: string): Promise<void>
+
+  listConversations(userId: string, legacyOwner: boolean): Promise<ConversationSummary[]>
+  /** `busy` is the id of another server process that is running a turn in it right now */
+  readConversation(id: string): Promise<{ conv: Conversation; busy?: string } | undefined>
+  /** create: a new conversation. Otherwise an update, which does nothing if the conversation was deleted. */
+  writeConversation(conv: Conversation, create: boolean): Promise<void>
+  removeConversation(id: string): Promise<void>
+
+  /** Marks this process as the one running a turn in the conversation; false when another live process holds it. */
+  claimRun(id: string, owner: string): Promise<boolean>
+  beatRun(id: string, owner: string): Promise<void>
+  releaseRun(id: string, owner: string): Promise<void>
+
+  close(): Promise<void>
+}
+
+/** a process that has not confirmed its run for this long is taken to have died */
+export const RUN_STALE_MS = 90_000
+
+// ---------- JSON files ----------
+
+const ID_RE = /^[0-9a-f-]{36}$/
+
+async function readJson<T>(file: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await readFile(file, 'utf8')) as T
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback
+    // a damaged accounts file must stop the server from quietly starting with no accounts
+    throw new Error(`Cannot read ${file}: ${(err as Error).message}`)
+  }
+}
+
+export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string = CONVERSATIONS_DIR): Backend {
+  const usersFile = join(dataDir, 'users.json')
+  const sessionsFile = join(dataDir, 'sessions.json')
+  let users: User[] | undefined
+  let sessions: Map<string, StoredSession> | undefined
+  let index: Map<string, ConversationSummary> | undefined
+  const queue = new Map<string, Promise<void>>()
+  const attempts = new Map<string, number[]>()
+
+  /** Atomic (temp file + rename) and one write at a time per file: a crash never leaves half a file. */
+  function persist(file: string, body: string, dir: string, mode?: number): Promise<void> {
+    const next = (queue.get(file) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(async () => {
+        await mkdir(dir, { recursive: true })
+        const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+        await writeFile(tmp, body, mode ? { mode } : undefined)
+        await rename(tmp, file)
+      })
+    queue.set(file, next)
+    void next.finally(() => {
+      if (queue.get(file) === next) queue.delete(file)
+    }).catch(() => undefined)
+    return next
+  }
+
+  const loadUsers = async (): Promise<User[]> => (users ??= await readJson<User[]>(usersFile, []))
+  const saveUsers = (): Promise<void> => persist(usersFile, JSON.stringify(users ?? []), dataDir, 0o600)
+  async function loadSessions(): Promise<Map<string, StoredSession>> {
+    if (sessions) return sessions
+    const stored = await readJson<Record<string, StoredSession>>(sessionsFile, {})
+    const now = Date.now()
+    sessions = new Map(Object.entries(stored).filter(([, s]) => s.expiresAt > now))
+    return sessions
+  }
+  const saveSessions = (): Promise<void> =>
+    persist(sessionsFile, JSON.stringify(Object.fromEntries(sessions ?? [])), dataDir, 0o600)
+
+  async function loadIndex(): Promise<Map<string, ConversationSummary>> {
+    if (index) return index
+    const map = new Map<string, ConversationSummary>()
+    await mkdir(conversationsDir, { recursive: true })
+    const names = await readdir(conversationsDir)
+    await Promise.all(
+      names
+        .filter((n) => ID_RE.test(n))
+        .map(async (id) => {
+          try {
+            const c = JSON.parse(await readFile(join(conversationsDir, id, 'conversation.json'), 'utf8')) as Conversation
+            map.set(id, { id, userId: c.userId, title: c.title, updatedAt: c.updatedAt })
+          } catch {
+            // a folder without a readable conversation is skipped, not fatal
+          }
+        }),
+    )
+    index = map
+    return map
+  }
+
+  return {
+    kind: 'files',
+    userCount: async () => (await loadUsers()).length,
+    userById: async (id) => (await loadUsers()).find((u) => u.id === id),
+    userByEmail: async (email) => (await loadUsers()).find((u) => u.email === email),
+    userByGoogleSub: async (sub) => (await loadUsers()).find((u) => u.googleSub === sub),
+    firstUserId: async () => {
+      const list = await loadUsers()
+      return list.length ? list.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b)).id : undefined
+    },
+    insertUser: async (user) => {
+      const list = await loadUsers()
+      if (list.some((u) => u.email === user.email)) return false
+      list.push(user)
+      await saveUsers()
+      return true
+    },
+    updateUser: async (user) => {
+      const list = await loadUsers()
+      const i = list.findIndex((u) => u.id === user.id)
+      if (i >= 0) list[i] = user
+      await saveUsers()
+    },
+
+    putSession: async (key, session) => {
+      ;(await loadSessions()).set(key, session)
+      await saveSessions()
+    },
+    getSession: async (key) => (await loadSessions()).get(key),
+    deleteSession: async (key) => {
+      if ((await loadSessions()).delete(key)) await saveSessions()
+    },
+    deleteSessionsOf: async (userId) => {
+      const all = await loadSessions()
+      for (const [key, s] of all) if (s.userId === userId) all.delete(key)
+      await saveSessions()
+    },
+
+    failures: async (key, since) => (attempts.get(key) ?? []).filter((t) => t >= since).length,
+    recordFailure: async (key, at) => {
+      // only the last day is kept, the same as the database backend
+      const list = (attempts.get(key) ?? []).filter((t) => t > at - 24 * 60 * 60 * 1000)
+      list.push(at)
+      attempts.set(key, list)
+      // bounded: a flood of made-up emails cannot grow this without limit
+      if (attempts.size > 10_000) attempts.delete(attempts.keys().next().value as string)
+    },
+    clearFailures: async (key) => {
+      attempts.delete(key)
+    },
+
+    listConversations: async (userId, legacyOwner) =>
+      [...(await loadIndex()).values()].filter((c) => (c.userId ? c.userId === userId : legacyOwner)),
+    readConversation: async (id) => {
+      try {
+        return { conv: JSON.parse(await readFile(join(conversationsDir, id, 'conversation.json'), 'utf8')) as Conversation }
+      } catch {
+        return undefined
+      }
+    },
+    writeConversation: async (conv) => {
+      ;(await loadIndex()).set(conv.id, { id: conv.id, userId: conv.userId, title: conv.title, updatedAt: conv.updatedAt })
+      const dir = join(conversationsDir, conv.id)
+      await persist(join(dir, 'conversation.json'), JSON.stringify(conv), dir)
+    },
+    removeConversation: async (id) => {
+      ;(await loadIndex()).delete(id)
+      await queue.get(join(conversationsDir, id, 'conversation.json'))?.catch(() => undefined)
+      await rm(join(conversationsDir, id, 'conversation.json'), { force: true })
+    },
+
+    // one process owns the data folder, and it already knows what it is running
+    claimRun: async () => true,
+    beatRun: async () => undefined,
+    releaseRun: async () => undefined,
+    close: async () => undefined,
+  }
+}
+
+// ---------- Postgres ----------
+
+/**
+ * Conversation bodies are kept as JSON text, not jsonb: tool output can hold
+ * the escape \u0000, which jsonb refuses, and nothing queries inside a body.
+ */
+const SCHEMA = `
+create table if not exists ho_users (
+  id text primary key,
+  email text not null unique,
+  name text not null,
+  created_at bigint not null,
+  password_salt text,
+  password_hash text,
+  google_sub text unique
+);
+create table if not exists ho_sessions (
+  token_hash text primary key,
+  user_id text not null references ho_users(id) on delete cascade,
+  expires_at bigint not null
+);
+create index if not exists ho_sessions_user on ho_sessions(user_id);
+create table if not exists ho_failures (
+  key text not null,
+  at bigint not null
+);
+create index if not exists ho_failures_key on ho_failures(key, at);
+create table if not exists ho_conversations (
+  id text primary key,
+  user_id text,
+  title text not null,
+  updated_at bigint not null,
+  body text not null,
+  run_owner text,
+  run_beat bigint
+);
+create index if not exists ho_conversations_user on ho_conversations(user_id, updated_at desc);
+`
+
+interface UserRow {
+  id: string
+  email: string
+  name: string
+  created_at: string
+  password_salt: string | null
+  password_hash: string | null
+  google_sub: string | null
+}
+
+const toUser = (r: UserRow | undefined): User | undefined =>
+  r && {
+    id: r.id,
+    email: r.email,
+    name: r.name,
+    createdAt: Number(r.created_at),
+    ...(r.password_salt && r.password_hash ? { password: { salt: r.password_salt, hash: r.password_hash } } : {}),
+    ...(r.google_sub ? { googleSub: r.google_sub } : {}),
+  }
+
+export async function postgresBackend(url: string): Promise<Backend> {
+  const pool = new pg.Pool({ connectionString: url, max: 10, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 10_000 })
+  // an idle connection dropped by the server must not take the process down
+  pool.on('error', (err) => console.error('[postgres]', err.message))
+  // one transaction, and a lock so two processes starting together do not both create the tables
+  const client = await pool.connect()
+  try {
+    await client.query('begin')
+    await client.query('select pg_advisory_xact_lock(7426001)')
+    await client.query(SCHEMA)
+    await client.query('commit')
+  } catch (err) {
+    await client.query('rollback').catch(() => undefined)
+    throw err
+  } finally {
+    client.release()
+  }
+  const q = <R extends pg.QueryResultRow>(text: string, values: unknown[] = []): Promise<pg.QueryResult<R>> =>
+    pool.query<R>(text, values)
+  const one = async (where: string, value: string): Promise<User | undefined> =>
+    toUser((await q<UserRow>(`select * from ho_users where ${where} = $1`, [value])).rows[0])
+  let lastSweep = 0
+
+  return {
+    kind: 'postgres',
+    userCount: async () => Number((await q<{ n: string }>('select count(*) as n from ho_users')).rows[0]!.n),
+    userById: (id) => one('id', id),
+    userByEmail: (email) => one('email', email),
+    userByGoogleSub: (sub) => one('google_sub', sub),
+    firstUserId: async () =>
+      (await q<{ id: string }>('select id from ho_users order by created_at, id limit 1')).rows[0]?.id,
+    insertUser: async (u) =>
+      (
+        await q(
+          `insert into ho_users (id, email, name, created_at, password_salt, password_hash, google_sub)
+           values ($1,$2,$3,$4,$5,$6,$7) on conflict (email) do nothing`,
+          [u.id, u.email, u.name, u.createdAt, u.password?.salt ?? null, u.password?.hash ?? null, u.googleSub ?? null],
+        )
+      ).rowCount === 1,
+    updateUser: async (u) => {
+      await q(
+        'update ho_users set email=$2, name=$3, password_salt=$4, password_hash=$5, google_sub=$6 where id=$1',
+        [u.id, u.email, u.name, u.password?.salt ?? null, u.password?.hash ?? null, u.googleSub ?? null],
+      )
+    },
+
+    putSession: async (key, s) => {
+      await q(
+        `insert into ho_sessions (token_hash, user_id, expires_at) values ($1,$2,$3)
+         on conflict (token_hash) do update set user_id = excluded.user_id, expires_at = excluded.expires_at`,
+        [key, s.userId, s.expiresAt],
+      )
+      // expired sessions and old failures are cleared now and then, by whichever process gets here
+      const now = Date.now()
+      if (now - lastSweep > 60 * 60 * 1000) {
+        lastSweep = now
+        void q('delete from ho_sessions where expires_at < $1', [now]).catch(() => undefined)
+        void q('delete from ho_failures where at < $1', [now - 24 * 60 * 60 * 1000]).catch(() => undefined)
+      }
+    },
+    getSession: async (key) => {
+      const r = (await q<{ user_id: string; expires_at: string }>(
+        'select user_id, expires_at from ho_sessions where token_hash = $1',
+        [key],
+      )).rows[0]
+      return r && { userId: r.user_id, expiresAt: Number(r.expires_at) }
+    },
+    deleteSession: async (key) => {
+      await q('delete from ho_sessions where token_hash = $1', [key])
+    },
+    deleteSessionsOf: async (userId) => {
+      await q('delete from ho_sessions where user_id = $1', [userId])
+    },
+
+    failures: async (key, since) =>
+      Number((await q<{ n: string }>('select count(*) as n from ho_failures where key = $1 and at >= $2', [key, since])).rows[0]!.n),
+    recordFailure: async (key, at) => {
+      await q('insert into ho_failures (key, at) values ($1,$2)', [key.slice(0, 300), at])
+    },
+    clearFailures: async (key) => {
+      await q('delete from ho_failures where key = $1', [key])
+    },
+
+    listConversations: async (userId, legacyOwner) =>
+      (
+        await q<{ id: string; user_id: string | null; title: string; updated_at: string }>(
+          `select id, user_id, title, updated_at from ho_conversations
+           where user_id = $1 ${legacyOwner ? 'or user_id is null' : ''} order by updated_at desc limit 2000`,
+          [userId],
+        )
+      ).rows.map((r) => ({ id: r.id, userId: r.user_id ?? undefined, title: r.title, updatedAt: Number(r.updated_at) })),
+    readConversation: async (id) => {
+      const r = (await q<{ body: string; run_owner: string | null; run_beat: string | null }>(
+        'select body, run_owner, run_beat from ho_conversations where id = $1',
+        [id],
+      )).rows[0]
+      if (!r) return undefined
+      const live = r.run_owner && Number(r.run_beat) > Date.now() - RUN_STALE_MS
+      return { conv: JSON.parse(r.body) as Conversation, ...(live ? { busy: r.run_owner! } : {}) }
+    },
+    writeConversation: async (conv, create) => {
+      const values = [conv.id, conv.userId ?? null, conv.title, conv.updatedAt, JSON.stringify(conv)]
+      if (create)
+        await q(
+          `insert into ho_conversations (id, user_id, title, updated_at, body) values ($1,$2,$3,$4,$5)
+           on conflict (id) do update set user_id = excluded.user_id, title = excluded.title,
+             updated_at = excluded.updated_at, body = excluded.body`,
+          values,
+        )
+      else await q('update ho_conversations set user_id=$2, title=$3, updated_at=$4, body=$5 where id=$1', values)
+    },
+    removeConversation: async (id) => {
+      await q('delete from ho_conversations where id = $1', [id])
+    },
+
+    claimRun: async (id, owner) =>
+      (
+        await q(
+          `update ho_conversations set run_owner = $2, run_beat = $3
+           where id = $1 and (run_owner is null or run_owner = $2 or run_beat < $4)`,
+          [id, owner, Date.now(), Date.now() - RUN_STALE_MS],
+        )
+      ).rowCount === 1,
+    beatRun: async (id, owner) => {
+      await q('update ho_conversations set run_beat = $3 where id = $1 and run_owner = $2', [id, owner, Date.now()])
+    },
+    releaseRun: async (id, owner) => {
+      await q('update ho_conversations set run_owner = null, run_beat = null where id = $1 and run_owner = $2', [id, owner])
+    },
+    close: () => pool.end(),
+  }
+}
+
+// ---------- the one in use ----------
+
+export const DATABASE_URL = setting('DATABASE_URL') ?? setting('HEYOFFICE_DATABASE_URL')
+
+let chosen: Promise<Backend> | undefined
+
+/** The backend for this process: Postgres when DATABASE_URL is set, otherwise the data folder. */
+export function db(): Promise<Backend> {
+  return (chosen ??= DATABASE_URL ? postgresBackend(DATABASE_URL) : Promise.resolve(fileBackend()))
+}
+
+/** For tests: use this backend from now on. */
+export function useBackend(backend: Backend): void {
+  chosen = Promise.resolve(backend)
+}

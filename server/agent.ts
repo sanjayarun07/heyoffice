@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { MAX_AGENT_STEPS, MAX_TOOL_TEXT } from './config'
-import { streamCompletion } from './gateway'
-import { getToolset, type ToolImage } from './mcp'
+import { syncFiles } from './filesync'
+import { IMAGE_PLACEHOLDER, runLoop } from './loop'
+import { getToolset, type Toolset } from './mcp'
 import { findModel } from './models'
 import { diffFiles, saveConversation, scanFiles } from './store'
-import { DELEGATE, DELEGATE_NOTES, DELEGATE_TOOL, runWorker } from './subagent'
+import { loadSkills, skillNotes, skillsFor, USE_SKILL, useSkillTool } from './skills'
+import { DELEGATE, DELEGATE_NOTES, delegateTool, runWorker } from './subagent'
 import type { Conversation, FileRef, LlmMessage, Step, StreamEvent, UiMessage } from './types'
 
-const MAX_IMAGES_PER_ROUND = 8
-const MAX_IMAGE_BASE64 = 2_000_000
-const IMAGE_PLACEHOLDER = '[Rendered images were shown here earlier in the conversation.]'
+
+/** The date in words, e.g. "Monday, 28 December 2026". */
+export function today(): string {
+  return new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+}
 
 function systemPrompt(
   hasDocuments: boolean,
@@ -18,6 +22,7 @@ function systemPrompt(
 ): string {
   const parts = [
     'You are the assistant in HeyOffice, a chat app. The person talks to you in a chat window and sees your replies as Markdown.',
+    `Today is ${today()}. Your own knowledge stops earlier than that, so for anything that changes over time, search for what is current instead of assuming the year you remember.`,
     'The document tools are provided by an engine called GenOffice. The person knows the product only as HeyOffice, so that is the name to use with them.',
   ]
   if (hasDocuments) {
@@ -48,6 +53,7 @@ function systemPrompt(
 }
 
 function stepLabel(name: string, args: Record<string, unknown>): string {
+  if (name === USE_SKILL) return `Skill${typeof args.name === 'string' && args.name ? ` · ${args.name}` : ''}`
   if (name === DELEGATE)
     return `Agent${typeof args.name === 'string' && args.name ? ` · ${args.name.slice(0, 60)}` : ''}`
   const pretty = name.replace(/^.*__/, '').replace(/_/g, ' ')
@@ -70,19 +76,6 @@ function stepLabel(name: string, args: Record<string, unknown>): string {
   const short =
     target.length <= 60 ? target : target === args.prompt || target === args.text ? `${target.slice(0, 58)}…` : `…${target.slice(-58)}`
   return `${pretty} · ${short}`
-}
-
-function clip(text: string): string {
-  if (text.length <= MAX_TOOL_TEXT) return text
-  return `${text.slice(0, MAX_TOOL_TEXT)}\n[cut by the chat harness: ${text.length - MAX_TOOL_TEXT} more characters]`
-}
-
-/** Older image messages are replaced by a short note: one set of renders in context at a time. */
-function dropOldImages(messages: LlmMessage[]): void {
-  for (const m of messages) {
-    if (m.role === 'user' && Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
-      m.content = IMAGE_PLACEHOLDER
-  }
 }
 
 function forStorage(messages: LlmMessage[]): LlmMessage[] {
@@ -118,15 +111,32 @@ export interface TurnInput {
  * as the turn goes and saved after every round, so a crash keeps what was done.
  */
 export async function runTurn(input: TurnInput): Promise<void> {
-  const { conv, assistant, signal, emit } = input
   // a model the gateway does not report tool calling for gets a plain text turn
-  const model = await findModel(conv.model)
-  const toolset = await getToolset(conv.id, model && !model.tools ? [] : conv.tools)
+  const model = await findModel(input.conv.model)
+  const toolset = await getToolset(input.conv.id, model && !model.tools ? [] : input.conv.tools)
+  try {
+    await turn(input, toolset)
+  } finally {
+    toolset.release()
+  }
+}
+
+async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
+  const { conv, assistant, signal, emit } = input
   // with tools comes the option of handing pieces of work to worker agents
-  const tools = toolset.tools.length ? [...toolset.tools, DELEGATE_TOOL] : []
-  const system =
-    systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable) +
-    (tools.length ? `\n\n${DELEGATE_NOTES}` : '')
+  // and of loading the playbook for the kind of work asked for
+  const skills = toolset.tools.length ? skillsFor(await loadSkills(), toolset.serverIds) : []
+  const leadSkills = skills.filter((s) => s.role === 'lead')
+  const workerSkills = skills.filter((s) => s.role === 'worker')
+  const tools = toolset.tools.length
+    ? [...toolset.tools, delegateTool(workerSkills), ...(leadSkills.length ? [useSkillTool(leadSkills)] : [])]
+    : []
+  const system = [
+    systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable),
+    ...(tools.length ? [skillNotes(leadSkills, workerSkills), DELEGATE_NOTES] : []),
+  ]
+    .filter(Boolean)
+    .join('\n\n')
   const systemMessage: LlmMessage = {
     role: 'system',
     // the breakpoint lets Claude models cache the tool list and system prompt across rounds
@@ -144,212 +154,133 @@ export async function runTurn(input: TurnInput): Promise<void> {
 
   let before = await scanFiles(conv.id)
   const reported = new Map<string, FileRef>()
+  // a step appears as soon as the model names a tool: writing a long document's arguments can take a minute
+  const early = new Map<number, Step>()
+  const steps = new Map<string, Step>()
+  const show = (step: Step): void => emit({ type: 'step', step: { ...step } })
 
-  for (let round = 0; round < MAX_AGENT_STEPS; round++) {
-    let roundText = ''
-    let completion
-    // a step appears as soon as the model names a tool: writing a long document's arguments can take a minute
-    const early = new Map<number, Step>()
-    try {
-      completion = await streamCompletion({
-        model: conv.model,
-        messages: [systemMessage, ...history],
-        tools,
-        signal,
-        onText: (delta) => {
-          roundText += delta
-          assistant.text += delta
-          emit({ type: 'text', delta })
-        },
-        onToolCall: (index, name) => {
-          const step: Step = {
-            id: randomUUID(),
-            name,
-            label: `${stepLabel(name, {})} · preparing`,
-            status: 'running',
-          }
-          early.set(index, step)
-          ;(assistant.steps ??= []).push(step)
-          emit({ type: 'step', step: { ...step } })
-        },
-      })
-    } catch (err) {
-      // keep what the person saw: the user message and any partial reply stay in the model's history
-      if (roundText) history.push({ role: 'assistant', content: roundText })
-      for (const step of early.values()) step.status = 'error'
-      await persist()
-      throw err
-    }
-
-    const toolCalls = completion.toolCalls.map(({ index: _index, ...call }) => call)
-    history.push({
-      role: 'assistant',
-      content: completion.text || null,
-      ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-    })
-
-    if (!completion.toolCalls.length) {
-      if (completion.finishReason === 'length')
-        assistant.error = 'The model reached its output limit before finishing this reply.'
-      await persist()
-      return
-    }
-
-    // a paragraph break between what was said before the tools and what comes after
-    if (assistant.text && !assistant.text.endsWith('\n\n')) {
-      const gap = assistant.text.endsWith('\n') ? '\n' : '\n\n'
-      assistant.text += gap
-      emit({ type: 'text', delta: gap })
-    }
-
-    const images: ToolImage[] = []
-    // every step is listed, in order, before anything runs
-    const prepared = completion.toolCalls.map((call) => {
-      let args: Record<string, unknown> = {}
-      let parseError: string | undefined
-      try {
-        const parsed = JSON.parse(call.function.arguments || '{}')
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed
-        else parseError = 'Tool arguments must be a JSON object.'
-      } catch (err) {
-        parseError = `Tool arguments were not valid JSON: ${(err as Error).message}`
-      }
-      let step = early.get(call.index)
-      if (step) step.label = stepLabel(call.function.name, args)
-      else {
-        step = {
-          id: randomUUID(),
-          name: call.function.name,
-          label: stepLabel(call.function.name, args),
-          status: 'running',
-        }
+  let end
+  try {
+    end = await runLoop({
+      model: conv.model,
+      system: systemMessage,
+      messages: history,
+      tools,
+      maxRounds: MAX_AGENT_STEPS,
+      signal,
+      isParallel: (name) => name === DELEGATE || name === USE_SKILL || toolset.parallel(name),
+      onText: (delta) => {
+        assistant.text += delta
+        emit({ type: 'text', delta })
+      },
+      onToolNamed: (streamIndex, name) => {
+        const step: Step = { id: randomUUID(), name, label: `${stepLabel(name, {})} · preparing`, status: 'running' }
+        early.set(streamIndex, step)
         ;(assistant.steps ??= []).push(step)
-      }
-      emit({ type: 'step', step: { ...step } })
-      return { call, args, parseError, step }
-    })
-    type Prepared = (typeof prepared)[number]
-    const results: Array<{ text: string; images: ToolImage[] } | undefined> = prepared.map(() => undefined)
-
-    /** Runs one call. Only a stop by the user makes it throw; a failed tool is a result the model reads. */
-    const runOne = async (p: Prepared, i: number): Promise<void> => {
-      let text: string
-      let shown: ToolImage[] = []
-      if (p.parseError) {
-        text = p.parseError
-        p.step.status = 'error'
-      } else {
-        try {
-          if (p.call.function.name === DELEGATE) {
-            const brief = typeof p.args.brief === 'string' ? p.args.brief.trim() : ''
-            if (!brief) {
-              text = 'brief is required: the worker sees nothing but the brief.'
-              p.step.status = 'error'
-            } else {
-              const title = stepLabel(DELEGATE, p.args)
-              const worker = await runWorker({
-                model: conv.model,
-                brief,
-                toolset,
-                signal,
-                onProgress: (line) => {
-                  p.step.label = `${title} · ${line}`
-                  emit({ type: 'step', step: { ...p.step } })
-                },
-              })
-              p.step.label = title
-              p.step.status = worker.ok ? 'ok' : 'error'
-              text = `Report from the worker "${String(p.args.name ?? 'worker')}":\n${worker.report}`
-            }
-          } else {
-            const outcome = await toolset.call(p.call.function.name, p.args, signal)
-            text = outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.')
-            p.step.status = outcome.isError ? 'error' : 'ok'
-            shown = outcome.images
+        show(step)
+      },
+      onBeforeTools: () => {
+        // a paragraph break between what was said before the tools and what comes after
+        if (assistant.text && !assistant.text.endsWith('\n\n')) {
+          const gap = assistant.text.endsWith('\n') ? '\n' : '\n\n'
+          assistant.text += gap
+          emit({ type: 'text', delta: gap })
+        }
+      },
+      onCallReady: (call) => {
+        let step = early.get(call.streamIndex)
+        if (step) step.label = stepLabel(call.name, call.args)
+        else {
+          step = { id: randomUUID(), name: call.name, label: stepLabel(call.name, call.args), status: 'running' }
+          ;(assistant.steps ??= []).push(step)
+        }
+        steps.set(call.id, step)
+        show(step)
+      },
+      execute: async (call) => {
+        if (call.name === USE_SKILL) {
+          const skill = leadSkills.find((s) => s.name === call.args.name)
+          return skill
+            ? { text: `The "${skill.name}" skill:\n\n${skill.body}`, images: [], isError: false }
+            : {
+                text: `There is no skill named "${String(call.args.name)}". The skills are: ${leadSkills.map((s) => s.name).join(', ')}.`,
+                images: [],
+                isError: true,
+              }
+        }
+        if (call.name !== DELEGATE) {
+          const outcome = await toolset.call(call.name, call.args, signal)
+          return {
+            text: outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.'),
+            images: outcome.images,
+            isError: outcome.isError,
           }
-        } catch (err) {
-          if (signal.aborted) throw err
-          text = `Tool call failed: ${(err as Error).message}`
-          p.step.status = 'error'
         }
-      }
-      results[i] = { text, images: shown }
-      p.step.detail = text.slice(0, 1200)
-      emit({ type: 'step', step: { ...p.step } })
-    }
-
-    // Calls that do not depend on each other (image, video, voice, web) run at the same time; anything
-    // that edits a document keeps its order, since a later edit can build on an earlier one.
-    const together =
-      prepared.length > 1 && prepared.every(
-        (p) => !p.parseError && (p.call.function.name === DELEGATE || toolset.parallel(p.call.function.name)),
-      )
-    try {
-      if (together) {
-        const settled = await Promise.allSettled(prepared.map(runOne))
-        const failed = settled.find((r) => r.status === 'rejected')
-        if (failed) throw (failed as PromiseRejectedResult).reason
-      } else {
-        for (const [i, p] of prepared.entries()) await runOne(p, i)
-      }
-    } catch (err) {
-      if (!signal.aborted) throw err
-      // the history must stay well formed: every tool call gets a result, finished or not
-      for (const [i, p] of prepared.entries()) {
-        const done = results[i]
-        history.push({ role: 'tool', tool_call_id: p.call.id, content: done ? clip(done.text) : 'Stopped by the user.' })
-        if (!done) {
-          p.step.status = 'error'
-          p.step.detail = 'Stopped'
-          emit({ type: 'step', step: { ...p.step } })
+        const brief = typeof call.args.brief === 'string' ? call.args.brief.trim() : ''
+        if (!brief)
+          return { text: 'brief is required: the worker sees nothing but the brief.', images: [], isError: true }
+        const step = steps.get(call.id)!
+        const title = stepLabel(DELEGATE, call.args)
+        const worker = await runWorker({
+          model: conv.model,
+          brief,
+          toolset,
+          skill: workerSkills.find((s) => s.name === call.args.skill),
+          signal,
+          onProgress: (line) => {
+            step.label = `${title} · ${line}`
+            show(step)
+          },
+        })
+        step.label = title
+        return {
+          text: `Report from the worker "${String(call.args.name ?? 'worker')}":\n${worker.report}`,
+          images: [],
+          isError: !worker.ok,
         }
-      }
-      await persist()
-      throw err
-    }
-
-    for (const [i, p] of prepared.entries()) {
-      const done = results[i]!
-      let text = done.text
-      let skipped = 0
-      for (const img of done.images) {
-        if (images.length < MAX_IMAGES_PER_ROUND && img.data.length <= MAX_IMAGE_BASE64) images.push(img)
-        else skipped++
-      }
-      if (skipped > 0)
-        text += `\n[the chat harness shows at most ${MAX_IMAGES_PER_ROUND} images per round; ${skipped} from this call not shown]`
-      history.push({ role: 'tool', tool_call_id: p.call.id, content: clip(text) })
-    }
-
-    if (images.length) {
-      dropOldImages(history)
-      history.push({
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Images returned by the tool calls above:' },
-          ...images.map((img) => ({
-            type: 'image_url' as const,
-            image_url: { url: `data:${img.mimeType};base64,${img.data}` },
-          })),
-        ],
-      })
-    }
-
-    const after = await scanFiles(conv.id)
-    const changed = diffFiles(before, after)
-    before = after
-    if (changed.length) {
-      for (const f of changed) {
-        // a file made and then edited in the same turn stays "created"
-        const first = reported.get(f.path)
-        reported.set(f.path, first ? { ...f, change: first.change } : f)
-      }
-      assistant.files = [...reported.values()]
-      emit({ type: 'files', files: assistant.files })
-    }
+      },
+      onCallDone: (call, result) => {
+        const step = steps.get(call.id)!
+        step.status = result.isError ? 'error' : 'ok'
+        step.detail = result.text.slice(0, 1200)
+        show(step)
+      },
+      onCallStopped: (call) => {
+        const step = steps.get(call.id)!
+        step.status = 'error'
+        step.detail = 'Stopped'
+        show(step)
+      },
+      afterRound: async () => {
+        early.clear()
+        const after = await scanFiles(conv.id)
+        const changed = diffFiles(before, after)
+        before = after
+        if (changed.length) {
+          for (const f of changed) {
+            // a file made and then edited in the same turn stays "created"
+            const first = reported.get(f.path)
+            reported.set(f.path, first ? { ...f, change: first.change } : f)
+          }
+          assistant.files = [...reported.values()]
+          emit({ type: 'files', files: assistant.files })
+        }
+        await persist()
+        // files made this round are stored as the turn goes, so a crash later loses none of them
+        void syncFiles(conv.id, { force: true, quiet: true })
+      },
+    })
+  } catch (err) {
+    // steps the model had named but not finished writing never ran
+    for (const step of early.values()) if (step.status === 'running') step.status = 'error'
+    // keep what the person saw: their message, any partial reply and every finished tool result
     await persist()
+    throw err
   }
 
-  assistant.error = `Stopped after ${MAX_AGENT_STEPS} rounds without finishing. Send a message to let it continue.`
+  if (end.reason === 'rounds')
+    assistant.error = `Stopped after ${MAX_AGENT_STEPS} rounds without finishing. Send a message to let it continue.`
+  else if (end.finishReason === 'length')
+    assistant.error = 'The model reached its output limit before finishing this reply.'
   await persist()
 }

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { CONVERSATIONS_DIR } from './config'
+import { db } from './db'
 import type { Conversation, ConversationSummary, FileRef } from './types'
 
 const ID_RE = /^[0-9a-f-]{36}$/
@@ -39,38 +40,15 @@ export function resolveInFiles(id: string, relPath: string): string {
   return abs
 }
 
-let index: Map<string, ConversationSummary> | undefined
 const cache = new Map<string, Conversation>()
 const CACHE_MAX = 16
-
-async function loadIndex(): Promise<Map<string, ConversationSummary>> {
-  if (index) return index
-  const map = new Map<string, ConversationSummary>()
-  await mkdir(CONVERSATIONS_DIR, { recursive: true })
-  const names = await readdir(CONVERSATIONS_DIR)
-  await Promise.all(
-    names.filter(isConversationId).map(async (id) => {
-      try {
-        const raw = await readFile(join(CONVERSATIONS_DIR, id, 'conversation.json'), 'utf8')
-        const c = JSON.parse(raw) as Conversation
-        map.set(id, { id, userId: c.userId, title: c.title, updatedAt: c.updatedAt })
-      } catch {
-        // a folder without a readable conversation is skipped, not fatal
-      }
-    }),
-  )
-  index = map
-  return map
-}
 
 /** The owner's conversations. `legacyOwner` also gets the ones made before accounts existed. */
 export async function listConversations(
   userId: string,
   legacyOwner: boolean,
 ): Promise<Array<Omit<ConversationSummary, 'userId'>>> {
-  const map = await loadIndex()
-  return [...map.values()]
-    .filter((c) => (c.userId ? c.userId === userId : legacyOwner))
+  return (await (await db()).listConversations(userId, legacyOwner))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map(({ id, title, updatedAt }) => ({ id, title, updatedAt }))
 }
@@ -103,7 +81,8 @@ export async function createConversation(
     llm: [],
   }
   await mkdir(filesDir(conv.id), { recursive: true })
-  await saveConversation(conv)
+  remember(conv)
+  await (await db()).writeConversation(conv, true)
   return conv
 }
 
@@ -134,53 +113,73 @@ function settleInterrupted(conv: Conversation): void {
     last.error = 'This reply was interrupted because the server restarted. Send a message to continue.'
 }
 
+/** Ids of conversations in which another server process is running a turn, as of the last read. */
+const busyElsewhere = new Map<string, number>()
+
+/** Whether another server process was running a turn in this conversation when it was last read. */
+export function runningElsewhere(id: string): boolean {
+  const seen = busyElsewhere.get(id)
+  return seen !== undefined && Date.now() - seen < 5000
+}
+
 export async function getConversation(id: string): Promise<Conversation> {
-  const hit = pinned.get(id) ?? cache.get(id)
+  if (!isConversationId(id)) throw new HttpError(404, 'Conversation not found')
+  const store = await db()
+  // A turn running here holds the one live object. Beyond that, a single process owning the data folder can
+  // trust its own copies; with a shared database another process may have changed the row, so it is read again.
+  // (for a couple of seconds a copy is still used, so a page loading twenty thumbnails reads the row once)
+  const hit =
+    pinned.get(id) ??
+    (store.kind === 'files' || Date.now() - (readAt.get(id) ?? 0) < SHARED_FRESH_MS ? cache.get(id) : undefined)
   if (hit) return hit
-  let raw: string
-  try {
-    raw = await readFile(join(conversationDir(id), 'conversation.json'), 'utf8')
-  } catch {
-    throw new HttpError(404, 'Conversation not found')
+  const found = await store.readConversation(id)
+  if (!found || deleted.has(id)) throw new HttpError(404, 'Conversation not found')
+  // a turn that started here while the row was being read owns the live object
+  const live = pinned.get(id)
+  if (live) return live
+  const conv = found.conv
+  if (found.busy) busyElsewhere.set(id, Date.now())
+  else {
+    busyElsewhere.delete(id)
+    settleInterrupted(conv)
   }
-  const conv = JSON.parse(raw) as Conversation
-  settleInterrupted(conv)
+  conv.tools ??= []
   remember(conv)
   return conv
 }
 
+/** with a shared database: how long a copy read from it is used before the row is read again */
+const SHARED_FRESH_MS = 2000
+const readAt = new Map<string, number>()
+
 function remember(conv: Conversation): void {
   cache.delete(conv.id)
   cache.set(conv.id, conv)
-  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string)
+  readAt.set(conv.id, Date.now())
+  while (cache.size > CACHE_MAX) {
+    const oldest = cache.keys().next().value as string
+    cache.delete(oldest)
+    readAt.delete(oldest)
+  }
 }
 
 const writing = new Map<string, Promise<void>>()
 /** a turn that is still winding down must not write a deleted conversation back to disk */
 const deleted = new Set<string>()
 
-/** Atomic (temp file + rename) and serialized per conversation, so a crash or two saves never leave half a file. */
+/** One save at a time per conversation, in order, so an older state never lands on top of a newer one. */
 export async function saveConversation(conv: Conversation): Promise<void> {
   if (deleted.has(conv.id)) return
   conv.updatedAt = Date.now()
   remember(conv)
-  ;(await loadIndex()).set(conv.id, {
-    id: conv.id,
-    userId: conv.userId,
-    title: conv.title,
-    updatedAt: conv.updatedAt,
-  })
-  const dir = conversationDir(conv.id)
-  const body = JSON.stringify(conv)
+  const store = await db()
   const prev = writing.get(conv.id) ?? Promise.resolve()
   const next = prev
     .catch(() => undefined)
     .then(async () => {
       if (deleted.has(conv.id)) return
-      await mkdir(dir, { recursive: true })
-      const tmp = join(dir, `conversation.${process.pid}.${Date.now()}.tmp`)
-      await writeFile(tmp, body)
-      await rename(tmp, join(dir, 'conversation.json'))
+      // serialized here, at write time, so the row holds what the conversation is now
+      await store.writeConversation(conv, false)
     })
   writing.set(conv.id, next)
   try {
@@ -193,10 +192,13 @@ export async function saveConversation(conv: Conversation): Promise<void> {
 export async function deleteConversation(id: string): Promise<void> {
   const dir = conversationDir(id)
   deleted.add(id)
+  // bounded: the set only has to outlive a turn that is still winding down
+  if (deleted.size > 5000) deleted.delete(deleted.values().next().value as string)
   cache.delete(id)
+  readAt.delete(id)
   pinned.delete(id)
-  ;(await loadIndex()).delete(id)
   await writing.get(id)?.catch(() => undefined)
+  await (await db()).removeConversation(id)
   await rm(dir, { recursive: true, force: true })
 }
 

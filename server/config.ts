@@ -34,6 +34,13 @@ function readEnvFile(path: string): Record<string, string> {
   return out
 }
 
+const projectEnv = readEnvFile(join(PROJECT_ROOT, '.env.local'))
+
+/** A setting: the shell's environment first, then this project's .env.local. */
+export function setting(name: string): string | undefined {
+  return process.env[name] || projectEnv[name] || undefined
+}
+
 /** The gateway address: the shell's HEYCHAT_GATEWAY_URL (or GATEWAY_URL), then this project's .env.local. */
 export const GATEWAY_URL = (
   process.env.HEYCHAT_GATEWAY_URL ??

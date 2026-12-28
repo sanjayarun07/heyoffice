@@ -144,6 +144,8 @@ interface Conn {
   instructions: string
   lastUsed: number
   busy: number
+  /** turns that are using this process right now, between tool calls as well as during them */
+  held: number
 }
 
 const conns = new Map<string, Promise<Conn>>()
@@ -241,6 +243,7 @@ async function connect(server: ToolServer, conversationId: string): Promise<Conn
     instructions: client.getInstructions() ?? '',
     lastUsed: Date.now(),
     busy: 0,
+    held: 0,
   }
 }
 
@@ -269,6 +272,8 @@ export interface Toolset {
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome>
   /** whether calls to this tool may run alongside other calls of the same step */
   parallel(name: string): boolean
+  /** The turn is over: its tool processes may be closed when idle. Until then they are kept alive. */
+  release(): void
 }
 
 /** Connects the servers enabled for this turn. No enabled server gives an empty toolset: plain text chat. */
@@ -282,7 +287,10 @@ export async function getToolset(conversationId: string, enabled: string[]): Pro
     else unavailable.push({ label: wanted[i]!.label, reason: (r.reason as Error).message })
   })
   const owner = new Map<string, Conn>()
+  // held for the whole turn: a process that is idle between two model rounds is still in use
+  let released = false
   for (const c of live) {
+    c.held++
     c.lastUsed = Date.now()
     for (const name of c.names.keys()) if (!owner.has(name)) owner.set(name, c)
   }
@@ -294,6 +302,14 @@ export async function getToolset(conversationId: string, enabled: string[]): Pro
       .map((c) => ({ label: c.server.label, text: c.instructions })),
     unavailable,
     parallel: (name) => owner.get(name)?.server.parallel === true,
+    release() {
+      if (released) return
+      released = true
+      for (const c of live) {
+        c.held--
+        c.lastUsed = Date.now()
+      }
+    },
     async call(name, args, signal) {
       const conn = owner.get(name)
       if (!conn) return { text: `Unknown tool: ${name}`, images: [], isError: true }
@@ -364,7 +380,10 @@ async function close(key: string): Promise<void> {
   }
 }
 
-/** Keeps at most MAX_LIVE_MCP per-conversation processes: the least recently used idle one goes first. */
+/**
+ * Keeps at most MAX_LIVE_MCP per-conversation processes when it can: the least recently used idle one goes
+ * first. Processes a running turn holds are never closed, so many chats working at once go over the number.
+ */
 async function evict(keep: string): Promise<void> {
   const perConversation = [...conns.keys()].filter((k) => k.includes(':'))
   if (perConversation.length <= MAX_LIVE_MCP) return
@@ -372,7 +391,7 @@ async function evict(keep: string): Promise<void> {
   for (const key of perConversation) {
     if (key === keep) continue
     const c = await conns.get(key)?.catch(() => undefined)
-    if (c && c.busy === 0) idle.push([key, c.lastUsed])
+    if (c && c.busy === 0 && c.held === 0) idle.push([key, c.lastUsed])
   }
   idle.sort((a, b) => a[1] - b[1])
   let over = perConversation.length - MAX_LIVE_MCP
@@ -385,7 +404,7 @@ const sweeper = setInterval(() => {
     if (!key.includes(':')) continue
     void pending
       .then((c) => {
-        if (c.busy === 0 && now - c.lastUsed > MCP_IDLE_MS) return close(key)
+        if (c.busy === 0 && c.held === 0 && now - c.lastUsed > MCP_IDLE_MS) return close(key)
       })
       .catch(() => undefined)
   }
