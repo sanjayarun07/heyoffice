@@ -580,6 +580,40 @@ th {
   border-radius: var(--r-card);
   background: var(--bg);
 }
+.image-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 440px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--bg);
+  overflow: hidden;
+}
+.image-card:hover {
+  border-color: var(--text-2);
+}
+.image-main {
+  display: block;
+  /* holds the space before the picture arrives, so the chat does not jump */
+  min-height: 160px;
+  background: var(--surface-2);
+}
+.image-main img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 480px;
+  object-fit: contain;
+}
+.image-card figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s1) var(--s2) var(--s1) var(--s3);
+  border-top: 1px solid var(--border);
+}
 .file-card:hover {
   border-color: var(--text-2);
 }

@@ -92,10 +92,13 @@ export function PreviewPanel({
         <h2 className="preview-title" title={target.path}>
           {name}
         </h2>
-        <button className="btn" onClick={() => void openInApp()} disabled={opening}>
-          <ExternalLink size={16} />
-          <span className="btn-label">{opening ? 'Opening…' : 'Open in editor'}</span>
-        </button>
+        {/* the editor opens documents; a picture has nothing to edit there */}
+        {!/\.(png|jpe?g|webp|gif)$/i.test(target.path) && (
+          <button className="btn" onClick={() => void openInApp()} disabled={opening}>
+            <ExternalLink size={16} />
+            <span className="btn-label">{opening ? 'Opening…' : 'Open in editor'}</span>
+          </button>
+        )}
         <a
           className="icon-btn"
           href={api.fileUrl(conversationId, target.path)}
@@ -141,7 +144,7 @@ export function PreviewPanel({
         {state.status === 'ready' && state.preview.kind === 'image' && (
           <ol className="pages">
             <li>
-              <img src={api.fileUrl(conversationId, target.path)} alt={name} decoding="async" />
+              <img src={api.fileUrl(conversationId, target.path, target.mtime)} alt={name} decoding="async" />
             </li>
           </ol>
         )}

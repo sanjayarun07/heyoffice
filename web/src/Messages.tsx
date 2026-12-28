@@ -43,6 +43,8 @@ export function FileIcon({ path, size = 20 }: { path: string; size?: number }) {
   return <FileText size={size} />
 }
 
+const PICTURES = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
+
 const CHANGE_LABEL = { created: 'Created', updated: 'Updated', uploaded: 'Attached' } as const
 
 const FileCard = memo(function FileCard({
@@ -55,6 +57,35 @@ const FileCard = memo(function FileCard({
   onPreview: (file: FileRef) => void
 }) {
   const ext = extOf(file.path)
+  if (PICTURES.has(ext))
+    return (
+      <figure className="image-card">
+        <button
+          className="image-main"
+          onClick={() => onPreview(file)}
+          aria-label={`Open ${baseName(file.path)}`}
+        >
+          <img
+            src={api.fileUrl(conversationId, file.path, file.mtime)}
+            alt={baseName(file.path)}
+            loading="lazy"
+            decoding="async"
+          />
+        </button>
+        <figcaption>
+          <span className="file-name">{baseName(file.path)}</span>
+          <a
+            className="icon-btn"
+            href={api.fileUrl(conversationId, file.path, file.mtime)}
+            download={baseName(file.path)}
+            aria-label={`Download ${baseName(file.path)}`}
+            title="Download"
+          >
+            <Download size={18} />
+          </a>
+        </figcaption>
+      </figure>
+    )
   return (
     <div className="file-card">
       <button
@@ -266,9 +297,20 @@ const SUGGESTIONS_WEB = [
   { title: 'Summarise a page', text: 'Read https://modelcontextprotocol.io and give me a five-point summary.' },
 ]
 
+const SUGGESTIONS_IMAGES = [
+  { title: 'Design a logo', text: 'Create a simple flat logo for a coffee subscription called Blue Door: a blue door with a coffee cup, on white.' },
+  { title: 'Make an illustration', text: 'Create a landscape illustration of a small team working around a table, warm colours, flat style.' },
+  { title: 'Edit a photo', text: 'I will attach a photo. Remove the background and put the subject on a plain light grey backdrop.' },
+  { title: 'Make a poster', text: 'Create a portrait poster for a Friday team lunch with the words "Team Lunch, Friday 1 pm" in bold type.' },
+]
+
 const EMPTY_COPY = {
+  images: {
+    sub: 'Describe an image to create it, then ask for changes. Each version stays in the chat.',
+    items: SUGGESTIONS_IMAGES,
+  },
   documents: {
-    sub: 'Ask for a document, spreadsheet or presentation and get a real file back, or attach one to edit.',
+    sub: 'Ask for a document, spreadsheet, presentation or image and get a real file back, or attach one to edit.',
     items: SUGGESTIONS_DOCS,
   },
   web: {

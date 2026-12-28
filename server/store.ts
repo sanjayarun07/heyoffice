@@ -210,6 +210,8 @@ export function safeUploadName(raw: string): string {
 }
 
 const DELIVERABLE = new Set(['docx', 'xlsx', 'pptx', 'pdf', 'md', 'html', 'csv'])
+/** pictures count as results only in images/, where the image tools save: page renders and attachments elsewhere do not */
+const PICTURE = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
 const MAX_SCAN = 5000
 
 export function extOf(path: string): string {
@@ -234,7 +236,10 @@ export async function scanFiles(id: string): Promise<Map<string, { size: number;
       if (++seen > MAX_SCAN) return
       const abs = join(dir, e.name)
       if (e.isDirectory()) await walk(abs)
-      else if (e.isFile() && DELIVERABLE.has(extOf(e.name))) {
+      else if (
+        e.isFile() &&
+        (DELIVERABLE.has(extOf(e.name)) || (PICTURE.has(extOf(e.name)) && relative(root, dir) === 'images'))
+      ) {
         try {
           const s = await stat(abs)
           out.set(relative(root, abs).split(sep).join('/'), { size: s.size, mtime: s.mtimeMs })

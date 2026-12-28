@@ -106,8 +106,9 @@ export const api = {
     request<Preview>(`/conversations/${id}/preview?path=${encodeURIComponent(path)}`, { signal }),
   openInApp: (id: string, path: string) =>
     request<{ ok: true }>(`/conversations/${id}/open`, json('POST', { path })),
-  fileUrl: (id: string, path: string) =>
-    `/api/conversations/${id}/file?path=${encodeURIComponent(path)}`,
+  /** `version` (the file's modified time) makes a changed file a new address, so a stale copy is never shown */
+  fileUrl: (id: string, path: string, version?: number) =>
+    `/api/conversations/${id}/file?path=${encodeURIComponent(path)}${version ? `&v=${Math.round(version)}` : ''}`,
   previewImageUrl: (id: string, key: string, name: string) =>
     `/api/conversations/${id}/preview-image?key=${key}&name=${encodeURIComponent(name)}`,
 }

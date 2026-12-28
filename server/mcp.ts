@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { GENOFFICE_CLI, MAX_LIVE_MCP, MCP_IDLE_MS, PROJECT_ROOT } from './config'
 import { filesDir } from './store'
 
@@ -36,6 +37,8 @@ export interface ToolServer {
   maxConcurrent?: number
 }
 
+const TSX_LOADER = pathToFileURL(join(PROJECT_ROOT, 'node_modules/tsx/dist/loader.mjs')).href
+
 const BUILT_IN: ToolServer[] = [
   {
     id: 'genoffice',
@@ -63,6 +66,19 @@ const BUILT_IN: ToolServer[] = [
     scope: 'shared',
     prefix: false,
     maxConcurrent: 6,
+  },
+  {
+    id: 'images',
+    label: 'Images',
+    description: 'Create images and edit them, keeping each version in the chat',
+    transport: 'stdio',
+    command: process.execPath,
+    // the loader by absolute path: this server runs in the conversation's folder, which may be outside the project
+    args: ['--import', TSX_LOADER, join(PROJECT_ROOT, 'server/tools/images.ts')],
+    scope: 'conversation',
+    prefix: false,
+    // each call holds an image model for 5 to 30 seconds
+    maxConcurrent: 4,
   },
 ]
 

@@ -33,6 +33,7 @@ Needs:
 | Storage | `server/store.ts` | one folder per conversation under `data/`, atomic JSON saves |
 | Models | `server/models.ts` | chat models read live from the gateway; Auto (the gateway's router) is the default |
 | Web tools | `server/tools/web.ts` | MCP server with `web_search` (gateway search) and `web_fetch` (public pages only) |
+| Image tools | `server/tools/images.ts` | MCP server with `generate_image`, `edit_image`, `view_image`; files saved in the chat's `images/` folder |
 | Previews | `server/preview.ts` | pages rendered to PNG, cached by file version |
 | Web app | `web/src` | React; sidebar, chat, composer, preview panel |
 
@@ -66,6 +67,19 @@ go to the first account created.
   client), `HEYOFFICE_HOST` (`0.0.0.0` to accept other machines).
 - Passwords are stored as scrypt hashes and session tokens as SHA-256 hashes, in
   `data/users.json` and `data/sessions.json`.
+
+## Images
+
+The Images toggle lets the assistant create and edit images with the gateway's
+image models (`HEYOFFICE_IMAGE_MODEL`, default `gemini-flash-image`;
+`HEYOFFICE_IMAGE_EDIT_MODEL`, default `gemini-flash-image-edit`).
+
+- Every image is a file in the chat's `images/` folder. An edit is saved as the
+  next version (`logo.jpg`, `logo-2.jpg`, ...) and never replaces its source,
+  so any earlier version can be edited again.
+- The assistant sees each new image once. Older ones drop out of its view to
+  keep long chats small; it looks again with `view_image` when it needs to.
+- Attached images can be edited too. Up to 4 source images per edit, 20 MB each.
 
 ## Limits
 

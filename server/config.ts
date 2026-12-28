@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -44,7 +43,7 @@ let cachedKey: string | undefined
 /**
  * The gateway key is read at run time and never stored by this app: the shell's
  * HEYCHAT_GATEWAY_KEY first, then this project's .env.local, then the env file
- * named by GATEWAY_ENV_FILE (default: the opendesign-tv project's .env.local).
+ * named by GATEWAY_ENV_FILE, if one is set.
  */
 export function gatewayKey(): string | undefined {
   if (cachedKey) return cachedKey
@@ -52,10 +51,9 @@ export function gatewayKey(): string | undefined {
     const v = process.env[name]
     if (v) return (cachedKey = v)
   }
-  const files = [
-    join(PROJECT_ROOT, '.env.local'),
-    process.env.GATEWAY_ENV_FILE ?? join(homedir(), 'workspace/opendesign-tv/.env.local'),
-  ]
+  const files = [join(PROJECT_ROOT, '.env.local'), process.env.GATEWAY_ENV_FILE].filter(
+    (f): f is string => !!f,
+  )
   for (const file of files) {
     const env = readEnvFile(file)
     for (const name of KEY_NAMES) if (env[name]) return (cachedKey = env[name])

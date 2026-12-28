@@ -354,7 +354,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
 
         {empty ? (
           <EmptyState
-            mode={!modelHasTools ? 'text' : tools.includes('genoffice') ? 'documents' : tools.includes('web') ? 'web' : 'text'}
+            mode={!modelHasTools ? 'text' : tools.includes('genoffice') ? 'documents' : tools.includes('images') ? 'images' : tools.includes('web') ? 'web' : 'text'}
             onPick={(text) => void send(text, [])}
           />
         ) : (

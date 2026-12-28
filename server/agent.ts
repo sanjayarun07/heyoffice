@@ -48,11 +48,23 @@ function systemPrompt(
 
 function stepLabel(name: string, args: Record<string, unknown>): string {
   const pretty = name.replace(/^.*__/, '').replace(/_/g, ' ')
-  const target = [args.out, args.file, args.query, args.url, args.dir, args.topic, args.domain].find(
-    (v) => typeof v === 'string' && v,
-  ) as string | undefined
+  const target = [
+    args.out,
+    args.file,
+    args.query,
+    args.url,
+    args.dir,
+    args.topic,
+    args.domain,
+    args.path,
+    Array.isArray(args.images) ? args.images[0] : undefined,
+    args.file_name,
+    args.prompt,
+  ].find((v) => typeof v === 'string' && v) as string | undefined
   if (!target) return pretty
-  const short = target.length > 60 ? `…${target.slice(-58)}` : target
+  // a path is recognised by its end, a prompt by its start
+  const short =
+    target.length <= 60 ? target : target === args.prompt ? `${target.slice(0, 58)}…` : `…${target.slice(-58)}`
   return `${pretty} · ${short}`
 }
 
