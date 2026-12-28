@@ -212,7 +212,19 @@ export function safeUploadName(raw: string): string {
 const DELIVERABLE = new Set(['docx', 'xlsx', 'pptx', 'pdf', 'md', 'html', 'csv'])
 /** pictures count as results only in images/, where the image tools save: page renders and attachments elsewhere do not */
 const PICTURE = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
+/** likewise video and sound: only what the media tools saved in their own folders */
+const VIDEO = new Set(['mp4', 'webm', 'mov'])
+const SOUND = new Set(['mp3', 'wav', 'm4a'])
 const MAX_SCAN = 5000
+
+function isResult(ext: string, folder: string): boolean {
+  return (
+    DELIVERABLE.has(ext) ||
+    (PICTURE.has(ext) && folder === 'images') ||
+    (VIDEO.has(ext) && folder === 'videos') ||
+    (SOUND.has(ext) && folder === 'audio')
+  )
+}
 
 export function extOf(path: string): string {
   const i = path.lastIndexOf('.')
@@ -236,10 +248,7 @@ export async function scanFiles(id: string): Promise<Map<string, { size: number;
       if (++seen > MAX_SCAN) return
       const abs = join(dir, e.name)
       if (e.isDirectory()) await walk(abs)
-      else if (
-        e.isFile() &&
-        (DELIVERABLE.has(extOf(e.name)) || (PICTURE.has(extOf(e.name)) && relative(root, dir) === 'images'))
-      ) {
+      else if (e.isFile() && isResult(extOf(e.name), relative(root, dir))) {
         try {
           const s = await stat(abs)
           out.set(relative(root, abs).split(sep).join('/'), { size: s.size, mtime: s.mtimeMs })

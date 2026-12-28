@@ -19,12 +19,14 @@ import {
   listImages,
   loadImage,
   record,
+  resolveInside,
   saveImage,
   stemFrom,
   stemOfPath,
   type ImageData,
   type Shape,
 } from './images-lib'
+import { smallCopy } from './media-lib'
 
 const ROOT = process.cwd()
 const GENERATE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
@@ -104,11 +106,20 @@ function fail(message: string) {
   return { content: [{ type: 'text' as const, text: message }], isError: true }
 }
 
-function shown(note: string, image: ImageData) {
-  const data = image.bytes.toString('base64')
+/** The note plus the picture for the model to look at; a large file is shown as a smaller copy. */
+async function shown(note: string, image: ImageData, path: string) {
   const content: Content[] = [{ type: 'text', text: note }]
+  const data = image.bytes.toString('base64')
   if (data.length <= MAX_SHOWN_BASE64) content.push({ type: 'image', data, mimeType: image.mimeType })
-  else content[0] = { type: 'text', text: `${note}\n(The file is too large to show you here; the person can see it.)` }
+  else {
+    try {
+      const small = await smallCopy(await resolveInside(ROOT, path))
+      content.push({ type: 'image', data: small.toString('base64'), mimeType: 'image/jpeg' })
+      content[0] = { type: 'text', text: `${note}\n(You are shown a reduced copy; the saved file is full size.)` }
+    } catch {
+      content[0] = { type: 'text', text: `${note}\n(The file is too large to show you here; the person can see it.)` }
+    }
+  }
   return { content }
 }
 
@@ -133,7 +144,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (name === 'view_image') {
       const path = typeof args.path === 'string' ? args.path.trim() : ''
       if (!path) return fail('path is required')
-      return shown(`${path}`, await loadImage(ROOT, path))
+      return shown(`${path}`, await loadImage(ROOT, path), path)
     }
     if (name !== 'generate_image' && name !== 'edit_image') return fail(`Unknown tool: ${name}`)
 
@@ -147,7 +158,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const image = await generate(GATEWAY_URL, key, GENERATE_MODEL, prompt, shape, extra.signal)
       const path = await saveImage(ROOT, stemFrom(args.file_name, prompt), image)
       await record(ROOT, { path, how: 'generated', prompt, at: Date.now() })
-      return shown(`Saved as ${path}`, image)
+      return shown(`Saved as ${path}`, image, path)
     }
 
     const paths = Array.isArray(args.images)
@@ -160,7 +171,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const stem = typeof args.file_name === 'string' && args.file_name.trim() ? stemFrom(args.file_name, prompt) : stemOfPath(paths[0]!)
     const path = await saveImage(ROOT, stem, image)
     await record(ROOT, { path, how: 'edited', prompt, sources: paths, at: Date.now() })
-    return shown(`Saved as ${path} (from ${paths.join(', ')})`, image)
+    return shown(`Saved as ${path} (from ${paths.join(', ')})`, image, path)
   } catch (err) {
     return fail((err as Error).message || 'The image request failed')
   }

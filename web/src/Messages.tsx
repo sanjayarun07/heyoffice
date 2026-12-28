@@ -13,7 +13,7 @@ import {
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { api, baseName, extOf, formatSize, isPicture, type FileRef, type Step, type UiMessage } from './api'
+import { api, baseName, extOf, formatSize, isAudio, isPicture, isVideo, type FileRef, type Step, type UiMessage } from './api'
 
 const REMARK = [remarkGfm]
 
@@ -62,6 +62,34 @@ const FileCard = memo(function FileCard({
   tagged: boolean
 }) {
   const ext = extOf(file.path)
+  if (isVideo(file.path) || isAudio(file.path)) {
+    const src = api.fileUrl(conversationId, file.path, file.mtime)
+    return (
+      <figure className={`image-card media-card${isAudio(file.path) ? ' audio' : ''}`}>
+        {isVideo(file.path) ? (
+          // metadata only: a chat with ten clips must not download ten videos on open
+          <video src={src} controls preload="metadata" playsInline aria-label={baseName(file.path)} />
+        ) : (
+          <audio src={src} controls preload="none" aria-label={baseName(file.path)} />
+        )}
+        <figcaption>
+          <span className="file-name">{baseName(file.path)}</span>
+          <button
+            className={`tag-btn${tagged ? ' on' : ''}`}
+            aria-pressed={tagged}
+            title={tagged ? 'Remove from your message' : 'Refer to this file in your message'}
+            onClick={() => onTag(file)}
+          >
+            <AtSign size={14} />
+            {tagged ? 'Tagged' : 'Tag'}
+          </button>
+          <a className="icon-btn" href={src} download={baseName(file.path)} aria-label={`Download ${baseName(file.path)}`} title="Download">
+            <Download size={18} />
+          </a>
+        </figcaption>
+      </figure>
+    )
+  }
   if (PICTURES.has(ext))
     return (
       <figure className="image-card">
@@ -355,13 +383,24 @@ const SUGGESTIONS_IMAGES = [
   { title: 'Make a poster', text: 'Create a portrait poster for a Friday team lunch with the words "Team Lunch, Friday 1 pm" in bold type.' },
 ]
 
+const SUGGESTIONS_VIDEO = [
+  { title: 'Make a short ad', text: 'Make a 20-second ad for a coffee subscription called Blue Door: four shots with a voiceover. Show me the plan first.' },
+  { title: 'Animate an image', text: 'Create an image of a paper boat on a pond, then turn it into a 5-second clip with gentle ripples.' },
+  { title: 'Explain something', text: 'Make a 30-second explainer video on how a password manager keeps you safe, with narration. Show me the script and shot list first.' },
+  { title: 'Record a voiceover', text: 'Record this as a voiceover in a British voice: "Welcome to the team. Here is what your first week looks like."' },
+]
+
 const EMPTY_COPY = {
+  video: {
+    sub: 'Describe a video and it plans the shots, makes the clips and voiceover, and joins them. Each clip takes a minute or two.',
+    items: SUGGESTIONS_VIDEO,
+  },
   images: {
     sub: 'Describe an image to create it, then ask for changes. Each version stays in the chat.',
     items: SUGGESTIONS_IMAGES,
   },
   documents: {
-    sub: 'Ask for a document, spreadsheet, presentation or image and get a real file back, or attach one to edit.',
+    sub: 'Ask for a document, spreadsheet, presentation, image or video and get a real file back, or attach one to edit.',
     items: SUGGESTIONS_DOCS,
   },
   web: {

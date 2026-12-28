@@ -33,6 +33,8 @@ export interface ToolServer {
   hidden?: string[]
   /** tool names are exposed as `<id>__<name>` unless this is false */
   prefix?: boolean
+  /** its calls do not depend on each other, so several asked for in one step may run at the same time */
+  parallel?: boolean
   /** most tool calls in flight at once across every conversation; the rest wait their turn */
   maxConcurrent?: number
 }
@@ -65,6 +67,7 @@ const BUILT_IN: ToolServer[] = [
     cwd: PROJECT_ROOT,
     scope: 'shared',
     prefix: false,
+    parallel: true,
     maxConcurrent: 6,
   },
   {
@@ -77,7 +80,21 @@ const BUILT_IN: ToolServer[] = [
     args: ['--import', TSX_LOADER, join(PROJECT_ROOT, 'server/tools/images.ts')],
     scope: 'conversation',
     prefix: false,
+    parallel: true,
     // each call holds an image model for 5 to 30 seconds
+    maxConcurrent: 4,
+  },
+  {
+    id: 'media',
+    label: 'Video',
+    description: 'Make video clips and voiceovers, and assemble them into a finished video',
+    transport: 'stdio',
+    command: process.execPath,
+    args: ['--import', TSX_LOADER, join(PROJECT_ROOT, 'server/tools/media.ts')],
+    scope: 'conversation',
+    prefix: false,
+    parallel: true,
+    // a clip holds a video model for one to three minutes
     maxConcurrent: 4,
   },
 ]
@@ -250,6 +267,8 @@ export interface Toolset {
   /** servers that could not be reached, reported to the user rather than failing the turn */
   unavailable: Array<{ label: string; reason: string }>
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome>
+  /** whether calls to this tool may run alongside other calls of the same step */
+  parallel(name: string): boolean
 }
 
 /** Connects the servers enabled for this turn. No enabled server gives an empty toolset: plain text chat. */
@@ -274,6 +293,7 @@ export async function getToolset(conversationId: string, enabled: string[]): Pro
       .filter((c) => c.instructions)
       .map((c) => ({ label: c.server.label, text: c.instructions })),
     unavailable,
+    parallel: (name) => owner.get(name)?.server.parallel === true,
     async call(name, args, signal) {
       const conn = owner.get(name)
       if (!conn) return { text: `Unknown tool: ${name}`, images: [], isError: true }

@@ -50,6 +50,8 @@ export type Preview =
   | { kind: 'images'; key: string; pages: string[] }
   | { kind: 'text'; format: 'md' | 'csv' | 'html' | 'text'; text: string; truncated: boolean }
   | { kind: 'image' }
+  | { kind: 'video' }
+  | { kind: 'audio' }
   | { kind: 'none' }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -159,5 +161,7 @@ export function baseName(path: string): string {
 
 const PICTURE = /\.(png|jpe?g|webp|gif)$/i
 export const isPicture = (path: string): boolean => PICTURE.test(path)
+export const isVideo = (path: string): boolean => /\.(mp4|webm|mov)$/i.test(path)
+export const isAudio = (path: string): boolean => /\.(mp3|wav|m4a)$/i.test(path)
 /** most files one message can point at */
 export const MAX_TAGS = 8

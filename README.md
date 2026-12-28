@@ -34,6 +34,7 @@ Needs:
 | Models | `server/models.ts` | chat models read live from the gateway; Auto (the gateway's router) is the default |
 | Web tools | `server/tools/web.ts` | MCP server with `web_search` (gateway search) and `web_fetch` (public pages only) |
 | Image tools | `server/tools/images.ts` | MCP server with `generate_image`, `edit_image`, `list_images`, `view_image`; files saved in the chat's `images/` folder |
+| Video tools | `server/tools/media.ts` | MCP server with `generate_video`, `generate_speech`, `assemble_video`, `view_video`, `list_media`; needs ffmpeg |
 | Previews | `server/preview.ts` | pages rendered to PNG, cached by file version |
 | Web app | `web/src` | React; sidebar, chat, composer, preview panel |
 
@@ -86,6 +87,46 @@ image models (`HEYOFFICE_IMAGE_MODEL`, default `gemini-flash-image`;
   reads that list (`list_images`) to resolve references like "the one before
   you added the star".
 - Attached images can be edited too. Up to 4 source images per edit, 20 MB each.
+
+## Video
+
+The Video toggle turns the assistant into the director of a small production
+pipeline, in the same chat as documents and images:
+
+1. It proposes a brief (idea, narration, numbered shot list) and waits for a
+   go-ahead, because clips cost time and money.
+2. It makes still images for recurring subjects and opening frames (image tools).
+3. It generates the clips, several at once (`generate_video`, text or
+   image-to-video, 4 to 15 seconds each at 720p, one to three minutes per clip).
+4. It records the voiceover (`generate_speech`).
+5. It looks at a strip of frames from every clip and remakes shots that came
+   out wrong.
+6. It joins everything with ffmpeg (`assemble_video`): clips in order, voiceover
+   on top, optional attached music underneath.
+
+Independent tool calls in one step (images, clips, voice, web) run in parallel,
+up to four per tool server; document edits keep their order.
+
+Settings: `HEYOFFICE_VIDEO_MODEL` (default `seedance-2.0-fast`),
+`HEYOFFICE_SPEECH_MODEL` (default `kokoro-82m`), `HEYOFFICE_VOICE`,
+`FFMPEG_PATH`, `FFPROBE_PATH`. ffmpeg and ffprobe must be installed on the
+server. Music generation is not available; an attached music file can be used.
+
+## Sub-agents
+
+When tools are on, the assistant (the lead) also has a `delegate` tool. Each
+call starts a worker agent: the same model, tools and files folder, but a fresh
+context holding only the brief the lead wrote. The worker runs its own loop
+(up to 30 model rounds), looks at its results, and returns a short report.
+
+- Several delegations in one step run at the same time, at most 4 workers
+  across the app; more wait their turn.
+- Workers cannot delegate further or ask questions; the lead keeps the plan,
+  the person's approvals and the final assembly.
+- Shared state is the chat's files folder, so the lead names the files each
+  worker saves. A worker's progress shows in the chat as a step
+  ("Agent · Scene 2 · generate video").
+- Code: `server/subagent.ts`.
 
 ## Limits
 

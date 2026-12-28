@@ -4,6 +4,7 @@ import { streamCompletion } from './gateway'
 import { getToolset, type ToolImage } from './mcp'
 import { findModel } from './models'
 import { diffFiles, saveConversation, scanFiles } from './store'
+import { DELEGATE, DELEGATE_NOTES, DELEGATE_TOOL, runWorker } from './subagent'
 import type { Conversation, FileRef, LlmMessage, Step, StreamEvent, UiMessage } from './types'
 
 const MAX_IMAGES_PER_ROUND = 8
@@ -47,6 +48,8 @@ function systemPrompt(
 }
 
 function stepLabel(name: string, args: Record<string, unknown>): string {
+  if (name === DELEGATE)
+    return `Agent${typeof args.name === 'string' && args.name ? ` · ${args.name.slice(0, 60)}` : ''}`
   const pretty = name.replace(/^.*__/, '').replace(/_/g, ' ')
   const target = [
     args.out,
@@ -60,11 +63,12 @@ function stepLabel(name: string, args: Record<string, unknown>): string {
     Array.isArray(args.images) ? args.images[0] : undefined,
     args.file_name,
     args.prompt,
+    args.text,
   ].find((v) => typeof v === 'string' && v) as string | undefined
   if (!target) return pretty
   // a path is recognised by its end, a prompt by its start
   const short =
-    target.length <= 60 ? target : target === args.prompt ? `${target.slice(0, 58)}…` : `…${target.slice(-58)}`
+    target.length <= 60 ? target : target === args.prompt || target === args.text ? `${target.slice(0, 58)}…` : `…${target.slice(-58)}`
   return `${pretty} · ${short}`
 }
 
@@ -118,7 +122,11 @@ export async function runTurn(input: TurnInput): Promise<void> {
   // a model the gateway does not report tool calling for gets a plain text turn
   const model = await findModel(conv.model)
   const toolset = await getToolset(conv.id, model && !model.tools ? [] : conv.tools)
-  const system = systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable)
+  // with tools comes the option of handing pieces of work to worker agents
+  const tools = toolset.tools.length ? [...toolset.tools, DELEGATE_TOOL] : []
+  const system =
+    systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable) +
+    (tools.length ? `\n\n${DELEGATE_NOTES}` : '')
   const systemMessage: LlmMessage = {
     role: 'system',
     // the breakpoint lets Claude models cache the tool list and system prompt across rounds
@@ -146,7 +154,7 @@ export async function runTurn(input: TurnInput): Promise<void> {
       completion = await streamCompletion({
         model: conv.model,
         messages: [systemMessage, ...history],
-        tools: toolset.tools,
+        tools,
         signal,
         onText: (delta) => {
           roundText += delta
@@ -195,7 +203,8 @@ export async function runTurn(input: TurnInput): Promise<void> {
     }
 
     const images: ToolImage[] = []
-    for (const call of completion.toolCalls) {
+    // every step is listed, in order, before anything runs
+    const prepared = completion.toolCalls.map((call) => {
       let args: Record<string, unknown> = {}
       let parseError: string | undefined
       try {
@@ -205,7 +214,6 @@ export async function runTurn(input: TurnInput): Promise<void> {
       } catch (err) {
         parseError = `Tool arguments were not valid JSON: ${(err as Error).message}`
       }
-
       let step = early.get(call.index)
       if (step) step.label = stepLabel(call.function.name, args)
       else {
@@ -218,42 +226,99 @@ export async function runTurn(input: TurnInput): Promise<void> {
         ;(assistant.steps ??= []).push(step)
       }
       emit({ type: 'step', step: { ...step } })
+      return { call, args, parseError, step }
+    })
+    type Prepared = (typeof prepared)[number]
+    const results: Array<{ text: string; images: ToolImage[] } | undefined> = prepared.map(() => undefined)
 
-      let resultText: string
-      if (parseError) {
-        resultText = parseError
-        step.status = 'error'
+    /** Runs one call. Only a stop by the user makes it throw; a failed tool is a result the model reads. */
+    const runOne = async (p: Prepared, i: number): Promise<void> => {
+      let text: string
+      let shown: ToolImage[] = []
+      if (p.parseError) {
+        text = p.parseError
+        p.step.status = 'error'
       } else {
         try {
-          const outcome = await toolset.call(call.function.name, args, signal)
-          resultText = outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.')
-          step.status = outcome.isError ? 'error' : 'ok'
-          for (const img of outcome.images) {
-            if (images.length < MAX_IMAGES_PER_ROUND && img.data.length <= MAX_IMAGE_BASE64)
-              images.push(img)
+          if (p.call.function.name === DELEGATE) {
+            const brief = typeof p.args.brief === 'string' ? p.args.brief.trim() : ''
+            if (!brief) {
+              text = 'brief is required: the worker sees nothing but the brief.'
+              p.step.status = 'error'
+            } else {
+              const title = stepLabel(DELEGATE, p.args)
+              const worker = await runWorker({
+                model: conv.model,
+                brief,
+                toolset,
+                signal,
+                onProgress: (line) => {
+                  p.step.label = `${title} · ${line}`
+                  emit({ type: 'step', step: { ...p.step } })
+                },
+              })
+              p.step.label = title
+              p.step.status = worker.ok ? 'ok' : 'error'
+              text = `Report from the worker "${String(p.args.name ?? 'worker')}":\n${worker.report}`
+            }
+          } else {
+            const outcome = await toolset.call(p.call.function.name, p.args, signal)
+            text = outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.')
+            p.step.status = outcome.isError ? 'error' : 'ok'
+            shown = outcome.images
           }
-          const skipped = outcome.images.length - Math.min(outcome.images.length, MAX_IMAGES_PER_ROUND)
-          if (skipped > 0)
-            resultText += `\n[the chat harness shows at most ${MAX_IMAGES_PER_ROUND} images per round; ${skipped} not shown]`
         } catch (err) {
-          if (signal.aborted) {
-            // the history must stay well formed: every tool call gets a result
-            history.push({ role: 'tool', tool_call_id: call.id, content: 'Stopped by the user.' })
-            step.status = 'error'
-            step.detail = 'Stopped'
-            emit({ type: 'step', step: { ...step } })
-            for (const rest of completion.toolCalls.slice(completion.toolCalls.indexOf(call) + 1))
-              history.push({ role: 'tool', tool_call_id: rest.id, content: 'Not run: stopped by the user.' })
-            await persist()
-            throw err
-          }
-          resultText = `Tool call failed: ${(err as Error).message}`
-          step.status = 'error'
+          if (signal.aborted) throw err
+          text = `Tool call failed: ${(err as Error).message}`
+          p.step.status = 'error'
         }
       }
-      step.detail = resultText.slice(0, 1200)
-      emit({ type: 'step', step: { ...step } })
-      history.push({ role: 'tool', tool_call_id: call.id, content: clip(resultText) })
+      results[i] = { text, images: shown }
+      p.step.detail = text.slice(0, 1200)
+      emit({ type: 'step', step: { ...p.step } })
+    }
+
+    // Calls that do not depend on each other (image, video, voice, web) run at the same time; anything
+    // that edits a document keeps its order, since a later edit can build on an earlier one.
+    const together =
+      prepared.length > 1 && prepared.every(
+        (p) => !p.parseError && (p.call.function.name === DELEGATE || toolset.parallel(p.call.function.name)),
+      )
+    try {
+      if (together) {
+        const settled = await Promise.allSettled(prepared.map(runOne))
+        const failed = settled.find((r) => r.status === 'rejected')
+        if (failed) throw (failed as PromiseRejectedResult).reason
+      } else {
+        for (const [i, p] of prepared.entries()) await runOne(p, i)
+      }
+    } catch (err) {
+      if (!signal.aborted) throw err
+      // the history must stay well formed: every tool call gets a result, finished or not
+      for (const [i, p] of prepared.entries()) {
+        const done = results[i]
+        history.push({ role: 'tool', tool_call_id: p.call.id, content: done ? clip(done.text) : 'Stopped by the user.' })
+        if (!done) {
+          p.step.status = 'error'
+          p.step.detail = 'Stopped'
+          emit({ type: 'step', step: { ...p.step } })
+        }
+      }
+      await persist()
+      throw err
+    }
+
+    for (const [i, p] of prepared.entries()) {
+      const done = results[i]!
+      let text = done.text
+      let skipped = 0
+      for (const img of done.images) {
+        if (images.length < MAX_IMAGES_PER_ROUND && img.data.length <= MAX_IMAGE_BASE64) images.push(img)
+        else skipped++
+      }
+      if (skipped > 0)
+        text += `\n[the chat harness shows at most ${MAX_IMAGES_PER_ROUND} images per round; ${skipped} from this call not shown]`
+      history.push({ role: 'tool', tool_call_id: p.call.id, content: clip(text) })
     }
 
     if (images.length) {

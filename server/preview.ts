@@ -8,6 +8,8 @@ export type Preview =
   | { kind: 'images'; key: string; pages: string[] }
   | { kind: 'text'; format: 'md' | 'csv' | 'html' | 'text'; text: string; truncated: boolean }
   | { kind: 'image' }
+  | { kind: 'video' }
+  | { kind: 'audio' }
   | { kind: 'none' }
 
 const RENDERED = new Set(['docx', 'xlsx', 'pptx', 'pdf'])
@@ -61,6 +63,8 @@ export async function getPreview(conversationId: string, relPath: string): Promi
   const ext = extOf(relPath)
 
   if (IMAGES.has(ext)) return { kind: 'image' }
+  if (ext === 'mp4' || ext === 'webm' || ext === 'mov') return { kind: 'video' }
+  if (ext === 'mp3' || ext === 'wav' || ext === 'm4a') return { kind: 'audio' }
   if (!RENDERED.has(ext) && !TEXT.has(ext)) return { kind: 'none' }
   if (!RENDERED.has(ext)) {
     const head = await readHead(abs)

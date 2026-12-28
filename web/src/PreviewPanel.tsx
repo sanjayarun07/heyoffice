@@ -93,7 +93,7 @@ export function PreviewPanel({
           {name}
         </h2>
         {/* the editor opens documents; a picture has nothing to edit there */}
-        {!/\.(png|jpe?g|webp|gif)$/i.test(target.path) && (
+        {!/\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|m4a)$/i.test(target.path) && (
           <button className="btn" onClick={() => void openInApp()} disabled={opening}>
             <ExternalLink size={16} />
             <span className="btn-label">{opening ? 'Opening…' : 'Open in editor'}</span>
@@ -147,6 +147,16 @@ export function PreviewPanel({
               <img src={api.fileUrl(conversationId, target.path, target.mtime)} alt={name} decoding="async" />
             </li>
           </ol>
+        )}
+        {state.status === 'ready' && state.preview.kind === 'video' && (
+          <div className="media-stage">
+            <video src={api.fileUrl(conversationId, target.path, target.mtime)} controls playsInline preload="metadata" />
+          </div>
+        )}
+        {state.status === 'ready' && state.preview.kind === 'audio' && (
+          <div className="media-stage">
+            <audio src={api.fileUrl(conversationId, target.path, target.mtime)} controls preload="metadata" />
+          </div>
         )}
         {state.status === 'ready' && state.preview.kind === 'none' && (
           <div className="preview-status">

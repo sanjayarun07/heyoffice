@@ -57,6 +57,12 @@ const MIME: Record<string, string> = {
   ico: 'image/x-icon',
   woff2: 'font/woff2',
   pdf: 'application/pdf',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
@@ -127,10 +133,33 @@ async function freeName(dir: string, name: string): Promise<string> {
   throw new HttpError(409, 'Too many files with this name')
 }
 
+/** `bytes=a-b`, `bytes=a-` or `bytes=-n` against a file of `size` bytes; undefined when it cannot be met. */
+function parseRange(header: string, size: number): { start: number; end: number } | undefined {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!m || (!m[1] && !m[2]) || size === 0) return undefined
+  let start: number
+  let end: number
+  if (!m[1]) {
+    const tail = Number(m[2])
+    if (tail === 0) return undefined
+    start = Math.max(0, size - tail)
+    end = size - 1
+  } else {
+    start = Number(m[1])
+    end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1
+  }
+  return start <= end && start < size ? { start, end } : undefined
+}
+
+/** A player that seeks drops the request it no longer needs; that is not an error. */
+function ignoreClosed(err: NodeJS.ErrnoException): void {
+  if (err.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw err
+}
+
 async function sendFile(
   res: ServerResponse,
   path: string,
-  opts: { download?: string; cache?: string } = {},
+  opts: { download?: string; cache?: string; range?: string } = {},
 ): Promise<void> {
   const info = await stat(path).catch(() => undefined)
   if (!info?.isFile()) throw new HttpError(404, 'File not found')
@@ -139,12 +168,27 @@ async function sendFile(
     'Content-Length': info.size,
     'Cache-Control': opts.cache ?? 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    // players ask for parts of a video to start quickly and to seek
+    'Accept-Ranges': 'bytes',
   }
   if (opts.download)
     headers['Content-Disposition'] =
       `attachment; filename*=UTF-8''${encodeURIComponent(opts.download)}`
+  if (opts.range) {
+    const range = parseRange(opts.range, info.size)
+    if (!range) {
+      res.writeHead(416, { 'Content-Range': `bytes */${info.size}` })
+      res.end()
+      return
+    }
+    headers['Content-Length'] = range.end - range.start + 1
+    headers['Content-Range'] = `bytes ${range.start}-${range.end}/${info.size}`
+    res.writeHead(206, headers)
+    await pipeline(createReadStream(path, range), res).catch(ignoreClosed)
+    return
+  }
   res.writeHead(200, headers)
-  await pipeline(createReadStream(path), res)
+  await pipeline(createReadStream(path), res).catch(ignoreClosed)
 }
 
 async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -361,7 +405,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const rel = url.searchParams.get('path') ?? ''
     const abs = resolveInFiles(id, rel)
     // always an attachment: a generated .html is never run in this app's origin
-    return sendFile(res, abs, { download: basename(rel) })
+    // the address carries the file's version, so a copy can be kept; without one it is fetched fresh
+    return sendFile(res, abs, {
+      download: basename(rel),
+      range: req.headers.range,
+      cache: url.searchParams.has('v') ? 'private, max-age=86400' : undefined,
+    })
   }
 
   if (action === 'preview' && method === 'GET') {
