@@ -49,8 +49,11 @@ export interface Backend {
   clearFailures(key: string): Promise<void>
 
   listConversations(userId: string, legacyOwner: boolean): Promise<ConversationSummary[]>
-  /** `busy` is the id of another server process that is running a turn in it right now */
-  readConversation(id: string): Promise<{ conv: Conversation; busy?: string } | undefined>
+  /**
+   * `busy` is the id of the server process running a turn in it right now. `stalled`: a process was running a
+   * turn in it and has stopped answering, so the turn is waiting to be picked up.
+   */
+  readConversation(id: string): Promise<{ conv: Conversation; busy?: string; stalled?: boolean } | undefined>
   /** create: a new conversation. Otherwise an update, which does nothing if the conversation was deleted. */
   writeConversation(conv: Conversation, create: boolean): Promise<void>
   removeConversation(id: string): Promise<void>
@@ -59,6 +62,10 @@ export interface Backend {
   claimRun(id: string, owner: string): Promise<boolean>
   beatRun(id: string, owner: string): Promise<void>
   releaseRun(id: string, owner: string): Promise<void>
+  /** Conversations whose turn was cut off and is waiting to be resumed. */
+  stalledRuns(): Promise<string[]>
+  /** This process is going away: its turns may be picked up at once instead of after the usual wait. */
+  abandonRuns(owner: string): Promise<void>
 
   close(): Promise<void>
 }
@@ -86,6 +93,8 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
   let users: User[] | undefined
   let sessions: Map<string, StoredSession> | undefined
   let index: Map<string, ConversationSummary> | undefined
+  /** conversations found at start with a turn still marked in progress: the previous process was cut off */
+  let cutOff: string[] = []
   const queue = new Map<string, Promise<void>>()
   const attempts = new Map<string, number[]>()
 
@@ -130,6 +139,7 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
           try {
             const c = JSON.parse(await readFile(join(conversationsDir, id, 'conversation.json'), 'utf8')) as Conversation
             map.set(id, { id, userId: c.userId, title: c.title, updatedAt: c.updatedAt })
+            if (c.turn) cutOff.push(id)
           } catch {
             // a folder without a readable conversation is skipped, not fatal
           }
@@ -214,6 +224,14 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
     claimRun: async () => true,
     beatRun: async () => undefined,
     releaseRun: async () => undefined,
+    // only what the previous process left behind, reported once
+    stalledRuns: async () => {
+      await loadIndex()
+      const found = cutOff
+      cutOff = []
+      return found
+    },
+    abandonRuns: async () => undefined,
     close: async () => undefined,
   }
 }
@@ -255,6 +273,7 @@ create table if not exists ho_conversations (
   run_beat bigint
 );
 create index if not exists ho_conversations_user on ho_conversations(user_id, updated_at desc);
+create index if not exists ho_conversations_running on ho_conversations(run_beat) where run_owner is not null;
 `
 
 interface UserRow {
@@ -375,7 +394,10 @@ export async function postgresBackend(url: string): Promise<Backend> {
       )).rows[0]
       if (!r) return undefined
       const live = r.run_owner && Number(r.run_beat) > Date.now() - RUN_STALE_MS
-      return { conv: JSON.parse(r.body) as Conversation, ...(live ? { busy: r.run_owner! } : {}) }
+      return {
+        conv: JSON.parse(r.body) as Conversation,
+        ...(live ? { busy: r.run_owner! } : r.run_owner ? { stalled: true } : {}),
+      }
     },
     writeConversation: async (conv, create) => {
       const values = [conv.id, conv.userId ?? null, conv.title, conv.updatedAt, JSON.stringify(conv)]
@@ -405,6 +427,16 @@ export async function postgresBackend(url: string): Promise<Backend> {
     },
     releaseRun: async (id, owner) => {
       await q('update ho_conversations set run_owner = null, run_beat = null where id = $1 and run_owner = $2', [id, owner])
+    },
+    stalledRuns: async () =>
+      (
+        await q<{ id: string }>(
+          'select id from ho_conversations where run_owner is not null and run_beat < $1 order by run_beat limit 20',
+          [Date.now() - RUN_STALE_MS],
+        )
+      ).rows.map((r) => r.id),
+    abandonRuns: async (owner) => {
+      await q('update ho_conversations set run_beat = 0 where run_owner = $1', [owner])
     },
     close: () => pool.end(),
   }

@@ -101,8 +101,44 @@ export interface TurnInput {
   userText: string
   attachments: FileRef[]
   tagged: FileRef[]
+  /** continue a turn that was cut off: the conversation already holds the message and the rounds that finished */
+  resume?: boolean
   signal: AbortSignal
   emit: (event: StreamEvent) => void
+}
+
+const RESUME_NOTE =
+  '[Note from the chat harness, not from the person: the server restarted in the middle of this turn. Everything above is what had finished. Tool calls that were running at that moment did not finish, and a file they were making may be missing or incomplete, so check what exists before building on it. Continue the work from here without starting over.]'
+
+/**
+ * Prepares stored history for continuing a cut-off turn. The history is saved
+ * only at points where it is well formed, but a turn that cannot be continued
+ * is worse than a repeated step, so anything dangling at the end is dropped.
+ */
+export function resumeHistory(history: LlmMessage[]): 'answered' | 'continue' {
+  for (;;) {
+    const last = history[history.length - 1]
+    if (last?.role !== 'assistant' || !last.tool_calls?.length) break
+    // tool calls with no results after them: that round never finished
+    history.pop()
+  }
+  const last = history[history.length - 1]
+  if (last?.role === 'assistant') return 'answered'
+  if (last?.role === 'tool') {
+    const asked = [...history].reverse().find((m) => m.role === 'assistant')
+    const results = new Set(history.filter((m) => m.role === 'tool').map((m) => m.tool_call_id))
+    // a round with some results missing is removed whole, results included
+    if (asked?.tool_calls?.some((c) => !results.has(c.id))) {
+      while (history.length && history[history.length - 1] !== asked) history.pop()
+      history.pop()
+      return resumeHistory(history)
+    }
+  }
+  const end = history[history.length - 1]
+  if (end?.role === 'user' && typeof end.content === 'string') {
+    if (!end.content.endsWith(RESUME_NOTE)) end.content = `${end.content}\n\n${RESUME_NOTE}`
+  } else history.push({ role: 'user', content: RESUME_NOTE })
+  return 'continue'
 }
 
 /**
@@ -146,14 +182,22 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
   }
 
   const history: LlmMessage[] = [...conv.llm]
-  history.push({ role: 'user', content: userContent(input.userText, input.attachments, input.tagged) })
+  if (input.resume) {
+    if (resumeHistory(history) === 'answered') {
+      // the reply was complete when the server went down; only the end of the turn was missing
+      return
+    }
+  } else history.push({ role: 'user', content: userContent(input.userText, input.attachments, input.tagged) })
   const persist = async (): Promise<void> => {
     conv.llm = forStorage(history)
     await saveConversation(conv)
   }
 
   let before = await scanFiles(conv.id)
-  const reported = new Map<string, FileRef>()
+  // on a resumed turn, the files reported before the cut stay on the reply
+  const reported = new Map<string, FileRef>((assistant.files ?? []).map((f) => [f.path, f]))
+  // stored before the first round, so a turn cut off this early still has its message to continue from
+  await persist()
   // a step appears as soon as the model names a tool: writing a long document's arguments can take a minute
   const early = new Map<number, Step>()
   const steps = new Map<string, Step>()

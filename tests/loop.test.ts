@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { resumeHistory } from '../server/agent'
 import type { Completion } from '../server/gateway'
 import { IMAGE_PLACEHOLDER, MAX_IMAGES_PER_ROUND, runLoop, type LoopOptions, type ToolResult } from '../server/loop'
 import type { Toolset } from '../server/mcp'
@@ -209,6 +210,56 @@ describe('runLoop', () => {
     })
     await runLoop(opts)
     expect(opts.messages.some((m) => m.role === 'user' && Array.isArray(m.content))).toBe(false)
+  })
+})
+
+describe('continuing a turn that was cut off', () => {
+  const user: LlmMessage = { role: 'user', content: 'make a deck' }
+  const asked = (...ids: string[]): LlmMessage => ({
+    role: 'assistant',
+    content: null,
+    tool_calls: ids.map((id) => ({ id, type: 'function' as const, function: { name: 't', arguments: '{}' } })),
+  })
+  const result = (id: string): LlmMessage => ({ role: 'tool', tool_call_id: id, content: 'ok' })
+  const note = (m: LlmMessage | undefined): boolean => typeof m?.content === 'string' && m.content.includes('server restarted')
+
+  it('adds a note for the model after the last finished round', () => {
+    const h = [user, asked('a'), result('a')]
+    expect(resumeHistory(h)).toBe('continue')
+    expect(h).toHaveLength(4)
+    expect(h[3]!.role).toBe('user')
+    expect(note(h[3])).toBe(true)
+    expect(wellFormed(h)).toBe(true)
+  })
+  it('puts the note on the message itself when no round had finished, and only once', () => {
+    const h = [structuredClone(user)]
+    resumeHistory(h)
+    resumeHistory(h) // cut off again before the first round
+    expect(h).toHaveLength(1)
+    expect(String(h[0]!.content).startsWith('make a deck')).toBe(true)
+    expect(String(h[0]!.content).match(/server restarted/g)).toHaveLength(1)
+  })
+  it('knows a reply that had already finished', () => {
+    const h: LlmMessage[] = [user, asked('a'), result('a'), { role: 'assistant', content: 'Here is the deck.' }]
+    expect(resumeHistory(h)).toBe('answered')
+    expect(h).toHaveLength(4)
+  })
+  it('drops a round that never got its results', () => {
+    const h = [user, asked('a'), result('a'), asked('b', 'c')]
+    expect(resumeHistory(h)).toBe('continue')
+    expect(h.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user'])
+    expect(wellFormed(h)).toBe(true)
+  })
+  it('drops a round with only some of its results', () => {
+    const h = [user, asked('a'), result('a'), asked('b', 'c'), result('b')]
+    expect(resumeHistory(h)).toBe('continue')
+    expect(h.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user'])
+    expect(wellFormed(h)).toBe(true)
+  })
+  it('handles an empty history', () => {
+    const h: LlmMessage[] = []
+    expect(resumeHistory(h)).toBe('continue')
+    expect(note(h[0])).toBe(true)
   })
 })
 

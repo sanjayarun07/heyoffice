@@ -29,7 +29,7 @@ import { defaultModel, findModel, getModels } from './models'
 import { getPreview, previewImagePath } from './preview'
 import { db } from './db'
 import { removeRemoteFiles, syncFiles } from './filesync'
-import { isRunning, startRun, stopRun, subscribe } from './runs'
+import { handOver, isRunning, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
   HttpError,
   createConversation,
@@ -285,7 +285,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (method === 'GET') {
       const conv = await owned(id)
       const files = [...(await scanFiles(id))].map(([path, s]) => ({ path, ...s }))
-      return send(res, 200, { conversation: publicView(conv), running: isRunning(id) || runningElsewhere(id), files })
+      return send(res, 200, { conversation: publicView(conv), running: isRunning(id) || runningElsewhere(id) || !!conv.turn, files })
     }
     if (method === 'PATCH') {
       const body = await readJson<{ title?: string; model?: string; tools?: string[] }>(req)
@@ -301,7 +301,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
     if (method === 'DELETE') {
       await owned(id)
-      stopRun(id)
+      await stopRun(id)
       await closeConversation(id)
       await removeRemoteFiles(id).catch((err: Error) => console.error(`[files ${id}] remote delete failed: ${err.message}`))
       await deleteConversation(id)
@@ -322,7 +322,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (!text) throw new HttpError(400, 'Message is empty')
     if (text.length > 200_000) throw new HttpError(413, 'Message is too long')
     const conv = await owned(id)
-    if (isRunning(id)) throw new HttpError(409, 'This conversation is still working on the last message')
+    if (isRunning(id) || conv.turn) throw new HttpError(409, 'This conversation is still working on the last message')
     const model = await validModel(body.model)
     if (model) conv.model = model
     const tools = validTools(body.tools)
@@ -376,7 +376,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (action === 'stop' && method === 'POST') {
-    return send(res, 200, { stopped: stopRun(id) })
+    return send(res, 200, { stopped: await stopRun(id) })
   }
 
   if (action === 'upload' && method === 'POST') {
@@ -494,11 +494,14 @@ const backend = await db().catch((err: Error) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`heyoffice server on http://${HOST}:${PORT} (state: ${backend.kind === 'postgres' ? 'Postgres' : 'data folder'})`)
+  startRecovery()
   if (!gatewayKey()) console.warn('No gateway key found: chats will fail until HEYCHAT_GATEWAY_KEY is set.')
 })
 
 async function shutdown(): Promise<void> {
   server.close()
+  // turns in progress are left for the next start, or another server, to continue
+  await handOver()
   await closeAll()
   await backend.close().catch(() => undefined)
   process.exit(0)

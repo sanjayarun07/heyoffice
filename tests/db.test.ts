@@ -144,6 +144,19 @@ suite('files', async () => {
 }, true)
 suite('postgres', () => postgresBackend(URL), havePostgres)
 
+describe('data folder: turns cut off by a restart', () => {
+  it('reports them once, at the next start', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'heyoffice-db-'))
+    const first = fileBackend(dir, join(dir, 'conversations'))
+    await first.writeConversation(conv(ID(70), 'user-1', { turn: { startedAt: 1, resumes: 0 } }), true)
+    await first.writeConversation(conv(ID(71), 'user-1'), true)
+    expect(await first.stalledRuns()).toEqual([]) // the process that is running them does not report its own
+    const next = fileBackend(dir, join(dir, 'conversations')) // the process after a restart
+    expect(await next.stalledRuns()).toEqual([ID(70)])
+    expect(await next.stalledRuns()).toEqual([])
+  })
+})
+
 describe.skipIf(!havePostgres)('postgres only', () => {
   let a: Backend
   let b: Backend
@@ -179,6 +192,26 @@ describe.skipIf(!havePostgres)('postgres only', () => {
     await client.end()
     expect((await a.readConversation(ID(50)))?.busy).toBeUndefined()
     expect(await b.claimRun(ID(50), 'proc-c')).toBe(true)
+  })
+
+  it('reports turns whose server stopped answering, and ones handed over at shutdown', async () => {
+    await a.writeConversation(conv(ID(60), 'user-1'), true)
+    await a.writeConversation(conv(ID(61), 'user-1'), true)
+    await a.claimRun(ID(60), 'proc-x')
+    await a.claimRun(ID(61), 'proc-y')
+    expect(await b.stalledRuns()).not.toContain(ID(60))
+    expect((await b.readConversation(ID(60)))?.stalled).toBeUndefined()
+    await a.abandonRuns('proc-x') // proc-x is shutting down
+    const stalled = await b.stalledRuns()
+    expect(stalled).toContain(ID(60))
+    expect(stalled).not.toContain(ID(61))
+    expect(await b.readConversation(ID(60))).toMatchObject({ stalled: true })
+    expect((await b.readConversation(ID(60)))?.busy).toBeUndefined()
+    // exactly one of two servers gets to continue it
+    const both = await Promise.all([a.claimRun(ID(60), 'proc-a'), b.claimRun(ID(60), 'proc-b')])
+    expect(both.filter(Boolean)).toHaveLength(1)
+    expect(await b.stalledRuns()).not.toContain(ID(60))
+    await a.releaseRun(ID(61), 'proc-y')
   })
 
   it('does not bring back a conversation deleted by another process', async () => {

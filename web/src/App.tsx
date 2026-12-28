@@ -155,7 +155,17 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             detachRef.current = null
             setRunning(false)
             // the stored conversation is the source of truth once the turn is over
-            void load(id).catch(() => undefined)
+            void load(id)
+              .then((stillRunning) => {
+                // Still working, but not on the server that answered: the turn is running on another server, or
+                // was cut off by a restart and is about to be continued. Look again shortly; once it is running
+                // where this tab can reach it, the live stream picks up.
+                if (stillRunning && activeRef.current === id)
+                  window.setTimeout(() => {
+                    if (activeRef.current === id && !detachRef.current) attach(id)
+                  }, 2500)
+              })
+              .catch(() => undefined)
             void refreshList()
             break
         }

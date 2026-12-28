@@ -62,6 +62,11 @@ export interface Conversation {
   messages: UiMessage[]
   /** model-side history, without the system prompt and without image payloads */
   llm: LlmMessage[]
+  /**
+   * Present while a turn is in progress. A conversation saved with this still set was cut off by a crash or
+   * restart, and the turn is picked up again from its last saved step.
+   */
+  turn?: { startedAt: number; resumes: number }
 }
 
 export interface ConversationSummary {

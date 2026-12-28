@@ -97,9 +97,10 @@ export function unpin(id: string): void {
   pinned.delete(id)
 }
 
-/** A turn that was cut off by a server restart is shown as interrupted, not as still working. */
-function settleInterrupted(conv: Conversation): void {
+/** Marks the last reply as interrupted: used when a cut-off turn will not be continued. */
+export function settleInterrupted(conv: Conversation, message = INTERRUPTED): void {
   conv.tools ??= []
+  delete conv.turn
   const last = conv.messages[conv.messages.length - 1]
   if (!last || last.role !== 'assistant') return
   let cut = false
@@ -109,9 +110,10 @@ function settleInterrupted(conv: Conversation): void {
       cut = true
     }
   }
-  if ((cut || (!last.text && !last.steps?.length)) && !last.error && !last.stopped)
-    last.error = 'This reply was interrupted because the server restarted. Send a message to continue.'
+  if ((cut || (!last.text && !last.steps?.length)) && !last.error && !last.stopped) last.error = message
 }
+
+const INTERRUPTED = 'This reply was interrupted because the server restarted. Send a message to continue.'
 
 /** Ids of conversations in which another server process is running a turn, as of the last read. */
 const busyElsewhere = new Map<string, number>()
@@ -122,15 +124,19 @@ export function runningElsewhere(id: string): boolean {
   return seen !== undefined && Date.now() - seen < 5000
 }
 
-export async function getConversation(id: string): Promise<Conversation> {
+/**
+ * `fresh` reads the stored conversation again instead of using a recent copy
+ * (a turn running in this process still wins: it holds the live object).
+ */
+export async function getConversation(id: string, fresh = false): Promise<Conversation> {
   if (!isConversationId(id)) throw new HttpError(404, 'Conversation not found')
   const store = await db()
   // A turn running here holds the one live object. Beyond that, a single process owning the data folder can
-  // trust its own copies; with a shared database another process may have changed the row, so it is read again.
-  // (for a couple of seconds a copy is still used, so a page loading twenty thumbnails reads the row once)
+  // trust its own copies; with a shared database another process may have changed the row, so it is read again
+  // (for a couple of seconds a copy is still used, so a page loading twenty thumbnails reads the row once).
   const hit =
     pinned.get(id) ??
-    (store.kind === 'files' || Date.now() - (readAt.get(id) ?? 0) < SHARED_FRESH_MS ? cache.get(id) : undefined)
+    (!fresh && (store.kind === 'files' || Date.now() - (readAt.get(id) ?? 0) < SHARED_FRESH_MS) ? cache.get(id) : undefined)
   if (hit) return hit
   const found = await store.readConversation(id)
   if (!found || deleted.has(id)) throw new HttpError(404, 'Conversation not found')
@@ -138,12 +144,15 @@ export async function getConversation(id: string): Promise<Conversation> {
   const live = pinned.get(id)
   if (live) return live
   const conv = found.conv
+  conv.tools ??= []
   if (found.busy) busyElsewhere.set(id, Date.now())
   else {
     busyElsewhere.delete(id)
-    settleInterrupted(conv)
+    // A turn still marked in progress with nobody running it was cut off. With the data folder that is every
+    // such turn; with a shared database it is one whose server stopped answering. It stays marked, and shows as
+    // working, until it is resumed. A mark with no server behind it at all (stale data) is settled here.
+    if (!conv.turn || (store.kind === 'postgres' && !found.stalled)) settleInterrupted(conv)
   }
-  conv.tools ??= []
   remember(conv)
   return conv
 }

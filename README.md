@@ -204,9 +204,29 @@ Live progress of a turn is streamed only by the server running it, so a load
 balancer should keep a signed-in browser on one server (sticky sessions).
 Google sign-in must also start and finish on the same server.
 
-Not covered yet: a turn does not resume on another server after a crash (it is
-marked interrupted), working copies on local disk are not cleaned up, and each
+Not covered yet: working copies on local disk are not cleaned up, and each
 save writes the whole conversation.
+
+## Turns survive a crash or restart
+
+A conversation is saved with a mark while a turn is in progress, and after
+every round of tool calls. A turn that was cut off is continued from its last
+saved round:
+
+- **Data folder:** at the next start of the server (within a couple of seconds).
+- **Postgres:** by any server on the database. After a crash, once the dead
+  server has missed its heartbeat for 90 seconds (checked every 30). After a
+  normal shutdown (SIGTERM, a deploy), turns are handed over at once and picked
+  up within about 30 seconds.
+
+What continuing means: rounds that finished are kept, with their files. Tool
+calls that were running at the cut are not: the model is told the server
+restarted and to check what exists, and it redoes that step. Text that was
+streaming in the unfinished round is written again. While a turn waits to be
+continued the chat shows as working and refuses new messages; Stop cancels the
+wait. A turn cut off more than twice is not tried again, in case it is what
+brings the server down. With several servers and no object storage, files made
+before the cut exist only on the dead server's disk, so use object storage too.
 
 ## Limits
 
