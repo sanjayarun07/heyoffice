@@ -1,0 +1,435 @@
+import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { basename, extname, join, normalize, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import {
+  HOST,
+  MAX_UPLOAD_BYTES,
+  PORT,
+  PROJECT_ROOT,
+  gatewayKey,
+} from './config'
+import {
+  PUBLIC_URL,
+  currentUser,
+  googleCallback,
+  googleEnabled,
+  googleStart,
+  legacyOwnerId,
+  requireUser,
+  signIn,
+  signOut,
+  signUp,
+  signupState,
+  toPublic,
+} from './auth'
+import { SERVERS, callGenOffice, closeAll, closeConversation } from './mcp'
+import { defaultModel, findModel, getModels } from './models'
+import { getPreview, previewImagePath } from './preview'
+import { isRunning, startRun, stopRun, subscribe } from './runs'
+import {
+  HttpError,
+  createConversation,
+  deleteConversation,
+  extOf,
+  filesDir,
+  getOwned,
+  listConversations,
+  resolveInFiles,
+  safeUploadName,
+  saveConversation,
+  scanFiles,
+} from './store'
+import type { FileRef } from './types'
+
+const MIME: Record<string, string> = {
+  html: 'text/html; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  json: 'application/json',
+  ico: 'image/x-icon',
+  woff2: 'font/woff2',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  md: 'text/markdown; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+}
+
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/
+/** Host names this server answers to besides localhost: the public URL's, and any listed in HEYOFFICE_ALLOWED_HOSTS. */
+const EXTRA_HOSTS = new Set(
+  [PUBLIC_URL ? new URL(PUBLIC_URL).host : '', ...(process.env.HEYOFFICE_ALLOWED_HOSTS ?? '').split(',')]
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean),
+)
+const hostAllowed = (host: string): boolean => LOCAL_HOST.test(host) || EXTRA_HOSTS.has(host.toLowerCase())
+
+function originOf(req: IncomingMessage): string {
+  return PUBLIC_URL ?? `http://${req.headers.host}`
+}
+
+function clientIp(req: IncomingMessage): string {
+  return req.socket.remoteAddress ?? 'unknown'
+}
+
+function send(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(text),
+    'Cache-Control': 'no-store',
+  })
+  res.end(text)
+}
+
+async function readJson<T>(req: IncomingMessage): Promise<T> {
+  if (!/^application\/json\b/.test(req.headers['content-type'] ?? ''))
+    throw new HttpError(415, 'Expected application/json')
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > 2 * 1024 * 1024) throw new HttpError(413, 'Request too large')
+    chunks.push(chunk)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as T
+  } catch {
+    throw new HttpError(400, 'Invalid JSON')
+  }
+}
+
+async function validModel(model: unknown): Promise<string | undefined> {
+  return (await findModel(model))?.id
+}
+
+function validTools(tools: unknown): string[] | undefined {
+  if (!Array.isArray(tools)) return undefined
+  return SERVERS.map((s) => s.id).filter((id) => tools.includes(id))
+}
+
+async function freeName(dir: string, name: string): Promise<string> {
+  const ext = extname(name)
+  const stem = name.slice(0, name.length - ext.length)
+  for (let i = 0; i < 1000; i++) {
+    const candidate = i === 0 ? name : `${stem}-${i}${ext}`
+    if (!existsSync(join(dir, candidate))) return candidate
+  }
+  throw new HttpError(409, 'Too many files with this name')
+}
+
+async function sendFile(
+  res: ServerResponse,
+  path: string,
+  opts: { download?: string; cache?: string } = {},
+): Promise<void> {
+  const info = await stat(path).catch(() => undefined)
+  if (!info?.isFile()) throw new HttpError(404, 'File not found')
+  const headers: Record<string, string | number> = {
+    'Content-Type': MIME[extOf(path)] ?? 'application/octet-stream',
+    'Content-Length': info.size,
+    'Cache-Control': opts.cache ?? 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }
+  if (opts.download)
+    headers['Content-Disposition'] =
+      `attachment; filename*=UTF-8''${encodeURIComponent(opts.download)}`
+  res.writeHead(200, headers)
+  await pipeline(createReadStream(path), res)
+}
+
+async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const method = req.method ?? 'GET'
+  const parts = url.pathname.split('/').filter(Boolean) // ['api', ...]
+
+  if (parts[1] === 'auth') {
+    const what = parts.slice(2).join('/')
+    if (what === 'state' && method === 'GET') {
+      const user = await currentUser(req)
+      return send(res, 200, {
+        user: user ? toPublic(user) : null,
+        signup: await signupState(),
+        google: googleEnabled,
+      })
+    }
+    if (what === 'signup' && method === 'POST')
+      return send(res, 201, { user: await signUp(res, await readJson(req)) })
+    if (what === 'signin' && method === 'POST')
+      return send(res, 200, { user: await signIn(res, await readJson(req), clientIp(req)) })
+    if (what === 'signout' && method === 'POST') {
+      await signOut(req, res)
+      return send(res, 200, { ok: true })
+    }
+    if (what === 'google/start' && method === 'GET') {
+      res.writeHead(302, { Location: googleStart(res, originOf(req)), 'Cache-Control': 'no-store' })
+      res.end()
+      return
+    }
+    if (what === 'google/callback' && method === 'GET') {
+      // a browser navigation, not a fetch: the outcome is a redirect back into the app
+      let target = '/'
+      try {
+        await googleCallback(req, res, url.searchParams)
+      } catch (err) {
+        const message = err instanceof HttpError ? err.message : 'Google sign-in failed'
+        if (!(err instanceof HttpError)) console.error(err)
+        target = `/?auth_error=${encodeURIComponent(message)}`
+      }
+      res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' })
+      res.end()
+      return
+    }
+    throw new HttpError(404, 'Not found')
+  }
+
+  // everything below belongs to a signed-in account
+  const user = await requireUser(req)
+  const legacy = (await legacyOwnerId()) === user.id
+  const owned = (conversationId: string) => getOwned(conversationId, user.id, legacy)
+
+  if (parts[1] === 'config' && method === 'GET') {
+    const { models, live } = await getModels()
+    return send(res, 200, {
+      models,
+      modelsLive: live,
+      defaultModel: await defaultModel(),
+      servers: SERVERS.map(({ id, label, description }) => ({ id, label, description })),
+      keyPresent: !!gatewayKey(),
+    })
+  }
+
+  if (parts[1] !== 'conversations') throw new HttpError(404, 'Not found')
+
+  if (parts.length === 2) {
+    if (method === 'GET')
+      return send(res, 200, { conversations: await listConversations(user.id, legacy) })
+    if (method === 'POST') {
+      const body = await readJson<{ model?: string; tools?: string[] }>(req)
+      const conv = await createConversation(
+        user.id,
+        (await validModel(body.model)) ?? (await defaultModel()),
+        validTools(body.tools) ?? SERVERS.map((s) => s.id),
+      )
+      return send(res, 201, { conversation: publicView(conv), running: false, files: [] })
+    }
+    throw new HttpError(405, 'Method not allowed')
+  }
+
+  const id = parts[2]!
+  const action = parts[3]
+  // one check for every route below: files, previews, stop and open included
+  await owned(id)
+
+  if (!action) {
+    if (method === 'GET') {
+      const conv = await owned(id)
+      const files = [...(await scanFiles(id))].map(([path, s]) => ({ path, ...s }))
+      return send(res, 200, { conversation: publicView(conv), running: isRunning(id), files })
+    }
+    if (method === 'PATCH') {
+      const body = await readJson<{ title?: string; model?: string; tools?: string[] }>(req)
+      const conv = await owned(id)
+      if (typeof body.title === 'string' && body.title.trim())
+        conv.title = body.title.trim().slice(0, 120)
+      const model = await validModel(body.model)
+      if (model) conv.model = model
+      const tools = validTools(body.tools)
+      if (tools) conv.tools = tools
+      await saveConversation(conv)
+      return send(res, 200, { ok: true })
+    }
+    if (method === 'DELETE') {
+      await owned(id)
+      stopRun(id)
+      await closeConversation(id)
+      await deleteConversation(id)
+      return send(res, 200, { ok: true })
+    }
+    throw new HttpError(405, 'Method not allowed')
+  }
+
+  if (action === 'messages' && method === 'POST') {
+    const body = await readJson<{
+      text?: string
+      attachments?: string[]
+      model?: string
+      tools?: string[]
+    }>(req)
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (!text) throw new HttpError(400, 'Message is empty')
+    if (text.length > 200_000) throw new HttpError(413, 'Message is too long')
+    const conv = await owned(id)
+    if (isRunning(id)) throw new HttpError(409, 'This conversation is still working on the last message')
+    const model = await validModel(body.model)
+    if (model) conv.model = model
+    const tools = validTools(body.tools)
+    if (tools) conv.tools = tools
+    const attachments: FileRef[] = []
+    for (const rel of (body.attachments ?? []).slice(0, 20)) {
+      const info = await stat(resolveInFiles(id, String(rel))).catch(() => undefined)
+      if (info?.isFile())
+        attachments.push({ path: String(rel), size: info.size, mtime: info.mtimeMs, change: 'uploaded' })
+    }
+    const started = startRun(conv, text, attachments)
+    return send(res, 202, {
+      userMessage: started.userMessage,
+      assistant: started.assistant,
+      title: conv.title,
+    })
+  }
+
+  if (action === 'events' && method === 'GET') {
+    await owned(id)
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    const write = (event: unknown): void => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`)
+    }
+    const unsubscribe = subscribe(id, (event) => {
+      write(event)
+      if (event.type === 'done') res.end()
+    })
+    if (!unsubscribe) {
+      // the turn finished before this tab attached: tell it to reload the stored result
+      write({ type: 'done', stopped: false, idle: true })
+      res.end()
+      return
+    }
+    const ping = setInterval(() => res.write(': ping\n\n'), 20_000)
+    req.on('close', () => {
+      clearInterval(ping)
+      unsubscribe()
+    })
+    return
+  }
+
+  if (action === 'stop' && method === 'POST') {
+    return send(res, 200, { stopped: stopRun(id) })
+  }
+
+  if (action === 'upload' && method === 'POST') {
+    await owned(id)
+    const declared = Number(req.headers['content-length'] ?? 0)
+    if (declared > MAX_UPLOAD_BYTES) throw new HttpError(413, 'File is larger than 50 MB')
+    const dir = filesDir(id)
+    await mkdir(dir, { recursive: true })
+    const name = await freeName(dir, safeUploadName(url.searchParams.get('name') ?? 'upload'))
+    const tmp = join(dir, `.upload-${process.pid}-${Date.now()}`)
+    let size = 0
+    try {
+      await pipeline(
+        req,
+        async function* (source: AsyncIterable<Buffer>) {
+          for await (const chunk of source) {
+            size += chunk.length
+            if (size > MAX_UPLOAD_BYTES) throw new HttpError(413, 'File is larger than 50 MB')
+            yield chunk
+          }
+        },
+        createWriteStream(tmp),
+      )
+      await rename(tmp, join(dir, name))
+    } catch (err) {
+      await rm(tmp, { force: true })
+      throw err
+    }
+    const info = await stat(join(dir, name))
+    const file: FileRef = { path: name, size: info.size, mtime: info.mtimeMs, change: 'uploaded' }
+    return send(res, 201, { file })
+  }
+
+  if (action === 'file' && method === 'GET') {
+    const rel = url.searchParams.get('path') ?? ''
+    const abs = resolveInFiles(id, rel)
+    // always an attachment: a generated .html is never run in this app's origin
+    return sendFile(res, abs, { download: basename(rel) })
+  }
+
+  if (action === 'preview' && method === 'GET') {
+    return send(res, 200, await getPreview(id, url.searchParams.get('path') ?? ''))
+  }
+
+  if (action === 'preview-image' && method === 'GET') {
+    const path = previewImagePath(
+      id,
+      url.searchParams.get('key') ?? '',
+      url.searchParams.get('name') ?? '',
+    )
+    // the key changes with the file, so a rendered page never goes stale
+    return sendFile(res, path, { cache: 'private, max-age=31536000, immutable' })
+  }
+
+  if (action === 'open' && method === 'POST') {
+    const body = await readJson<{ path?: string }>(req)
+    const abs = resolveInFiles(id, body.path ?? '')
+    const result = await callGenOffice(id, 'open', { file: abs })
+    if (result.isError) throw new HttpError(502, `The desktop editor could not open the file: ${result.text.slice(0, 300)}`)
+    return send(res, 200, { ok: true })
+  }
+
+  throw new HttpError(404, 'Not found')
+}
+
+function publicView(conv: Awaited<ReturnType<typeof getOwned>>): unknown {
+  const { llm: _llm, userId: _userId, ...rest } = conv
+  return rest
+}
+
+const DIST = join(PROJECT_ROOT, 'dist')
+
+async function handleStatic(res: ServerResponse, url: URL): Promise<void> {
+  const rel = normalize(decodeURIComponent(url.pathname)).replace(/^[/\\]+/, '')
+  let path = join(DIST, rel)
+  if (!path.startsWith(DIST + sep) || !existsSync(path) || !(await stat(path)).isFile())
+    path = join(DIST, 'index.html')
+  if (!existsSync(path)) throw new HttpError(404, 'The web app is not built. Run `npm run dev`, or `npm run build` first.')
+  const hashed = path.includes(`${sep}assets${sep}`)
+  await sendFile(res, path, { cache: hashed ? 'public, max-age=31536000, immutable' : 'no-cache' })
+}
+
+const server = createServer((req, res) => {
+  void (async () => {
+    try {
+      // this server reads and writes files for whoever reaches it, so it answers only to this machine's own pages
+      if (!hostAllowed(req.headers.host ?? '')) throw new HttpError(403, 'Forbidden host')
+      const origin = req.headers.origin
+      if (origin && !hostAllowed(origin.replace(/^https?:\/\//, '')))
+        throw new HttpError(403, 'Forbidden origin')
+      const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
+      if (url.pathname.startsWith('/api/')) await handleApi(req, res, url)
+      else if (req.method === 'GET') await handleStatic(res, url)
+      else throw new HttpError(405, 'Method not allowed')
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500
+      if (status === 500) console.error(err)
+      if (res.headersSent) res.destroy()
+      else send(res, status, { error: err instanceof HttpError ? err.message : 'Internal error' })
+    }
+  })()
+})
+
+server.listen(PORT, HOST, () => {
+  console.log(`heyoffice server on http://${HOST}:${PORT}`)
+  if (!gatewayKey()) console.warn('No gateway key found: chats will fail until HEYCHAT_GATEWAY_KEY is set.')
+})
+
+async function shutdown(): Promise<void> {
+  server.close()
+  await closeAll()
+  process.exit(0)
+}
+process.on('SIGINT', () => void shutdown())
+process.on('SIGTERM', () => void shutdown())

@@ -1,0 +1,274 @@
+import { randomUUID } from 'node:crypto'
+import { MAX_AGENT_STEPS, MAX_TOOL_TEXT } from './config'
+import { streamCompletion } from './gateway'
+import { getToolset, type ToolImage } from './mcp'
+import { findModel } from './models'
+import { diffFiles, saveConversation, scanFiles } from './store'
+import type { Conversation, FileRef, LlmMessage, Step, StreamEvent, UiMessage } from './types'
+
+const MAX_IMAGES_PER_ROUND = 8
+const MAX_IMAGE_BASE64 = 2_000_000
+const IMAGE_PLACEHOLDER = '[Rendered images were shown here earlier in the conversation.]'
+
+function systemPrompt(
+  hasDocuments: boolean,
+  instructions: Array<{ label: string; text: string }>,
+  unavailable: Array<{ label: string; reason: string }>,
+): string {
+  const parts = [
+    'You are the assistant in HeyOffice, a chat app. The person talks to you in a chat window and sees your replies as Markdown.',
+    'The document tools are provided by an engine called GenOffice. The person knows the product only as HeyOffice, so that is the name to use with them.',
+  ]
+  if (hasDocuments) {
+    parts.push(
+      [
+        'You can make and change real files for them with the tools you have: Word, Excel and PowerPoint documents, PDFs, and whatever the other connected tool servers offer.',
+        'Each conversation has its own working folder. Relative paths resolve inside it, files the person attaches land in it, and the document tools cannot reach outside it.',
+        'The app notices every document you create or change in that folder and shows it to the person as a card with a preview and a download button, so your reply only needs to say what you made and anything they should know about it; there is no need to paste a file’s content back into the chat.',
+        'A finished document is one the person can open and use as it is. Renders are how you see what a page actually looks like, so look before you call a visual document done.',
+        'Environment facts: this machine has no Calibri font, and text in a presentation that falls back to it renders blank, so give every text style in a deck an explicit font that macOS ships (for example Helvetica Neue or Arial).',
+        'A tool call that takes a long time is normal here (renders and deck builds start a hidden app process). The harness stops a turn after ' +
+          MAX_AGENT_STEPS +
+          ' model rounds and cuts each tool result at ' +
+          MAX_TOOL_TEXT.toLocaleString('en-US') +
+          ' characters.',
+        'When a question needs no file, just answer it.',
+      ].join('\n'),
+    )
+  }
+  for (const i of instructions) parts.push(`Notes from the ${i.label} tool server:\n${i.text}`)
+  if (unavailable.length)
+    parts.push(
+      `These tool servers could not be started for this turn, so their tools are missing: ${unavailable
+        .map((u) => `${u.label} (${u.reason})`)
+        .join('; ')}. If the request depends on one, say so plainly instead of approximating.`,
+    )
+  return parts.join('\n\n')
+}
+
+function stepLabel(name: string, args: Record<string, unknown>): string {
+  const pretty = name.replace(/^.*__/, '').replace(/_/g, ' ')
+  const target = [args.out, args.file, args.query, args.url, args.dir, args.topic, args.domain].find(
+    (v) => typeof v === 'string' && v,
+  ) as string | undefined
+  if (!target) return pretty
+  const short = target.length > 60 ? `…${target.slice(-58)}` : target
+  return `${pretty} · ${short}`
+}
+
+function clip(text: string): string {
+  if (text.length <= MAX_TOOL_TEXT) return text
+  return `${text.slice(0, MAX_TOOL_TEXT)}\n[cut by the chat harness: ${text.length - MAX_TOOL_TEXT} more characters]`
+}
+
+/** Older image messages are replaced by a short note: one set of renders in context at a time. */
+function dropOldImages(messages: LlmMessage[]): void {
+  for (const m of messages) {
+    if (m.role === 'user' && Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
+      m.content = IMAGE_PLACEHOLDER
+  }
+}
+
+function forStorage(messages: LlmMessage[]): LlmMessage[] {
+  return messages.map((m) =>
+    Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url')
+      ? { ...m, content: IMAGE_PLACEHOLDER }
+      : m,
+  )
+}
+
+function userContent(text: string, attachments: FileRef[]): string {
+  if (!attachments.length) return text
+  const list = attachments.map((a) => `- ${a.path}`).join('\n')
+  return `${text}\n\nFiles attached to this message (in the working folder):\n${list}`
+}
+
+export interface TurnInput {
+  conv: Conversation
+  assistant: UiMessage
+  userText: string
+  attachments: FileRef[]
+  signal: AbortSignal
+  emit: (event: StreamEvent) => void
+}
+
+/**
+ * Runs one user turn to completion: model round, tool calls, model round, until
+ * the model answers without asking for a tool. The assistant message is mutated
+ * as the turn goes and saved after every round, so a crash keeps what was done.
+ */
+export async function runTurn(input: TurnInput): Promise<void> {
+  const { conv, assistant, signal, emit } = input
+  // a model the gateway does not report tool calling for gets a plain text turn
+  const model = await findModel(conv.model)
+  const toolset = await getToolset(conv.id, model && !model.tools ? [] : conv.tools)
+  const system = systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable)
+  const systemMessage: LlmMessage = {
+    role: 'system',
+    // the breakpoint lets Claude models cache the tool list and system prompt across rounds
+    content: conv.model.startsWith('claude')
+      ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
+      : system,
+  }
+
+  const history: LlmMessage[] = [...conv.llm]
+  history.push({ role: 'user', content: userContent(input.userText, input.attachments) })
+  const persist = async (): Promise<void> => {
+    conv.llm = forStorage(history)
+    await saveConversation(conv)
+  }
+
+  let before = await scanFiles(conv.id)
+  const reported = new Map<string, FileRef>()
+
+  for (let round = 0; round < MAX_AGENT_STEPS; round++) {
+    let roundText = ''
+    let completion
+    // a step appears as soon as the model names a tool: writing a long document's arguments can take a minute
+    const early = new Map<number, Step>()
+    try {
+      completion = await streamCompletion({
+        model: conv.model,
+        messages: [systemMessage, ...history],
+        tools: toolset.tools,
+        signal,
+        onText: (delta) => {
+          roundText += delta
+          assistant.text += delta
+          emit({ type: 'text', delta })
+        },
+        onToolCall: (index, name) => {
+          const step: Step = {
+            id: randomUUID(),
+            name,
+            label: `${stepLabel(name, {})} · preparing`,
+            status: 'running',
+          }
+          early.set(index, step)
+          ;(assistant.steps ??= []).push(step)
+          emit({ type: 'step', step: { ...step } })
+        },
+      })
+    } catch (err) {
+      // keep what the person saw: the user message and any partial reply stay in the model's history
+      if (roundText) history.push({ role: 'assistant', content: roundText })
+      for (const step of early.values()) step.status = 'error'
+      await persist()
+      throw err
+    }
+
+    const toolCalls = completion.toolCalls.map(({ index: _index, ...call }) => call)
+    history.push({
+      role: 'assistant',
+      content: completion.text || null,
+      ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+    })
+
+    if (!completion.toolCalls.length) {
+      if (completion.finishReason === 'length')
+        assistant.error = 'The model reached its output limit before finishing this reply.'
+      await persist()
+      return
+    }
+
+    // a paragraph break between what was said before the tools and what comes after
+    if (assistant.text && !assistant.text.endsWith('\n\n')) {
+      const gap = assistant.text.endsWith('\n') ? '\n' : '\n\n'
+      assistant.text += gap
+      emit({ type: 'text', delta: gap })
+    }
+
+    const images: ToolImage[] = []
+    for (const call of completion.toolCalls) {
+      let args: Record<string, unknown> = {}
+      let parseError: string | undefined
+      try {
+        const parsed = JSON.parse(call.function.arguments || '{}')
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed
+        else parseError = 'Tool arguments must be a JSON object.'
+      } catch (err) {
+        parseError = `Tool arguments were not valid JSON: ${(err as Error).message}`
+      }
+
+      let step = early.get(call.index)
+      if (step) step.label = stepLabel(call.function.name, args)
+      else {
+        step = {
+          id: randomUUID(),
+          name: call.function.name,
+          label: stepLabel(call.function.name, args),
+          status: 'running',
+        }
+        ;(assistant.steps ??= []).push(step)
+      }
+      emit({ type: 'step', step: { ...step } })
+
+      let resultText: string
+      if (parseError) {
+        resultText = parseError
+        step.status = 'error'
+      } else {
+        try {
+          const outcome = await toolset.call(call.function.name, args, signal)
+          resultText = outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.')
+          step.status = outcome.isError ? 'error' : 'ok'
+          for (const img of outcome.images) {
+            if (images.length < MAX_IMAGES_PER_ROUND && img.data.length <= MAX_IMAGE_BASE64)
+              images.push(img)
+          }
+          const skipped = outcome.images.length - Math.min(outcome.images.length, MAX_IMAGES_PER_ROUND)
+          if (skipped > 0)
+            resultText += `\n[the chat harness shows at most ${MAX_IMAGES_PER_ROUND} images per round; ${skipped} not shown]`
+        } catch (err) {
+          if (signal.aborted) {
+            // the history must stay well formed: every tool call gets a result
+            history.push({ role: 'tool', tool_call_id: call.id, content: 'Stopped by the user.' })
+            step.status = 'error'
+            step.detail = 'Stopped'
+            emit({ type: 'step', step: { ...step } })
+            for (const rest of completion.toolCalls.slice(completion.toolCalls.indexOf(call) + 1))
+              history.push({ role: 'tool', tool_call_id: rest.id, content: 'Not run: stopped by the user.' })
+            await persist()
+            throw err
+          }
+          resultText = `Tool call failed: ${(err as Error).message}`
+          step.status = 'error'
+        }
+      }
+      step.detail = resultText.slice(0, 1200)
+      emit({ type: 'step', step: { ...step } })
+      history.push({ role: 'tool', tool_call_id: call.id, content: clip(resultText) })
+    }
+
+    if (images.length) {
+      dropOldImages(history)
+      history.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Images returned by the tool calls above:' },
+          ...images.map((img) => ({
+            type: 'image_url' as const,
+            image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+          })),
+        ],
+      })
+    }
+
+    const after = await scanFiles(conv.id)
+    const changed = diffFiles(before, after)
+    before = after
+    if (changed.length) {
+      for (const f of changed) {
+        // a file made and then edited in the same turn stays "created"
+        const first = reported.get(f.path)
+        reported.set(f.path, first ? { ...f, change: first.change } : f)
+      }
+      assistant.files = [...reported.values()]
+      emit({ type: 'files', files: assistant.files })
+    }
+    await persist()
+  }
+
+  assistant.error = `Stopped after ${MAX_AGENT_STEPS} rounds without finishing. Send a message to let it continue.`
+  await persist()
+}

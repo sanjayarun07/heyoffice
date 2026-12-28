@@ -1,0 +1,394 @@
+import { Menu, SquarePen } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  api,
+  listen,
+  type AppConfig,
+  type ConversationSummary,
+  type FileRef,
+  type PublicUser,
+  type StreamEvent,
+  type UiMessage,
+} from './api'
+import { Composer } from './Composer'
+import { EmptyState, MessageList } from './Messages'
+import { PreviewPanel } from './PreviewPanel'
+import { Sidebar } from './Sidebar'
+
+export interface PreviewTarget {
+  path: string
+  mtime: number
+}
+
+function idFromHash(): string | null {
+  const m = /^#\/c\/([0-9a-f-]{36})$/.exec(window.location.hash)
+  return m ? m[1]! : null
+}
+
+export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => void }) {
+  const [config, setConfig] = useState<AppConfig | null>(null)
+  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  const [activeId, setActiveId] = useState<string | null>(idFromHash)
+  const [messages, setMessages] = useState<UiMessage[]>([])
+  const [running, setRunning] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [model, setModel] = useState('')
+  const [tools, setTools] = useState<string[]>([])
+  const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [banner, setBanner] = useState<string | null>(null)
+  /** changes when the person moves to another conversation, not when a draft becomes one: the composer keeps its attachments */
+  const [composerKey, setComposerKey] = useState(0)
+
+  const activeRef = useRef(activeId)
+  activeRef.current = activeId
+  const detachRef = useRef<(() => void) | null>(null)
+  const streamingId = useRef<string | null>(null)
+  const pendingText = useRef('')
+  const frame = useRef(0)
+  /** a conversation this tab just created and is already showing: no reload needed when it becomes active */
+  const adopted = useRef<string | null>(null)
+
+  const refreshList = useCallback(async () => {
+    try {
+      setConversations((await api.list()).conversations)
+    } catch (err) {
+      setBanner((err as Error).message)
+    }
+  }, [])
+
+  useEffect(() => {
+    api
+      .config()
+      .then((c) => {
+        setConfig(c)
+        setModel((m) => m || c.defaultModel)
+        setTools((t) => (t.length ? t : c.servers.map((s) => s.id)))
+        if (!c.keyPresent)
+          setBanner('No gateway key found. Set HEYCHAT_GATEWAY_KEY and restart the server.')
+      })
+      .catch((err: Error) => setBanner(err.message))
+    void refreshList()
+  }, [refreshList])
+
+  useEffect(() => {
+    const onHash = () => setActiveId(idFromHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  const flushText = useCallback(() => {
+    if (frame.current) clearTimeout(frame.current)
+    frame.current = 0
+    const text = pendingText.current
+    const id = streamingId.current
+    if (!text || !id) return
+    pendingText.current = ''
+    setMessages((ms) => ms.map((m) => (m.id === id ? { ...m, text: m.text + text } : m)))
+  }, [])
+
+  const patchStreaming = useCallback((patch: (m: UiMessage) => UiMessage) => {
+    const id = streamingId.current
+    if (!id) return
+    setMessages((ms) => ms.map((m) => (m.id === id ? patch(m) : m)))
+  }, [])
+
+  const load = useCallback(async (id: string, signal?: AbortSignal): Promise<boolean> => {
+    const data = await api.get(id, signal)
+    if (activeRef.current !== id) return false
+    setMessages(data.conversation.messages)
+    setModel(data.conversation.model)
+    setTools(data.conversation.tools)
+    setRunning(data.running)
+    return data.running
+  }, [])
+
+  const attach = useCallback(
+    (id: string) => {
+      detachRef.current?.()
+      const onEvent = (event: StreamEvent & { idle?: boolean }) => {
+        if (activeRef.current !== id) return
+        switch (event.type) {
+          case 'snapshot':
+            pendingText.current = ''
+            streamingId.current = event.message.id
+            setMessages((ms) =>
+              ms.some((m) => m.id === event.message.id)
+                ? ms.map((m) => (m.id === event.message.id ? event.message : m))
+                : [...ms, event.message],
+            )
+            break
+          case 'text':
+            pendingText.current += event.delta
+            // at most one re-render (and one Markdown parse) every 60 ms, however fast the tokens arrive
+            if (!frame.current) frame.current = window.setTimeout(flushText, 60)
+            break
+          case 'step':
+            flushText()
+            patchStreaming((m) => {
+              const steps = m.steps ?? []
+              const i = steps.findIndex((s) => s.id === event.step.id)
+              return {
+                ...m,
+                steps: i < 0 ? [...steps, event.step] : steps.map((s, j) => (j === i ? event.step : s)),
+              }
+            })
+            break
+          case 'files':
+            patchStreaming((m) => ({ ...m, files: event.files }))
+            // an open preview follows the file as the assistant edits it
+            setPreview((p) => {
+              const hit = p && event.files.find((f) => f.path === p.path)
+              return hit && hit.mtime !== p.mtime ? { path: p.path, mtime: hit.mtime } : p
+            })
+            break
+          case 'error':
+            patchStreaming((m) => ({ ...m, error: event.message }))
+            break
+          case 'done':
+            flushText()
+            streamingId.current = null
+            detachRef.current = null
+            setRunning(false)
+            // the stored conversation is the source of truth once the turn is over
+            void load(id).catch(() => undefined)
+            void refreshList()
+            break
+        }
+      }
+      const onDrop = () => {
+        if (activeRef.current !== id) return
+        detachRef.current = null
+        // the connection dropped, not the turn: reload and re-attach if it is still going
+        setTimeout(() => {
+          if (activeRef.current !== id) return
+          load(id)
+            .then((stillRunning) => {
+              if (stillRunning && activeRef.current === id) attach(id)
+            })
+            .catch((err: Error) => setBanner(err.message))
+        }, 1500)
+      }
+      detachRef.current = listen(id, onEvent, onDrop)
+    },
+    [flushText, patchStreaming, load, refreshList],
+  )
+
+  useEffect(() => {
+    detachRef.current?.()
+    detachRef.current = null
+    streamingId.current = null
+    pendingText.current = ''
+    setPreview(null)
+    setSidebarOpen(false)
+    if (!activeId) {
+      setMessages([])
+      setRunning(false)
+      setComposerKey((k) => k + 1)
+      return
+    }
+    if (adopted.current === activeId) {
+      adopted.current = null
+      return
+    }
+    setComposerKey((k) => k + 1)
+    const controller = new AbortController()
+    setLoading(true)
+    setMessages([])
+    load(activeId, controller.signal)
+      .then((isRunning) => {
+        if (isRunning && activeRef.current === activeId) attach(activeId)
+      })
+      .catch((err: Error) => {
+        if (controller.signal.aborted) return
+        setBanner(err.message)
+        window.location.hash = ''
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [activeId, load, attach])
+
+  // a turn started from another tab or device shows up when this tab is looked at again
+  useEffect(() => {
+    const onVisible = () => {
+      const id = activeRef.current
+      if (document.visibilityState !== 'visible' || !id || detachRef.current) return
+      load(id)
+        .then((isRunning) => {
+          if (isRunning && activeRef.current === id && !detachRef.current) attach(id)
+        })
+        .catch(() => undefined)
+      void refreshList()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [load, attach, refreshList])
+
+  useEffect(
+    () => () => {
+      detachRef.current?.()
+      if (frame.current) clearTimeout(frame.current)
+    },
+    [],
+  )
+
+  const ensureConversation = useCallback(async (): Promise<string> => {
+    if (activeRef.current) return activeRef.current
+    const { conversation } = await api.create(model, tools)
+    adopted.current = conversation.id
+    activeRef.current = conversation.id
+    window.location.hash = `#/c/${conversation.id}`
+    setActiveId(conversation.id)
+    return conversation.id
+  }, [model, tools])
+
+  const send = useCallback(
+    async (text: string, attachments: FileRef[]): Promise<boolean> => {
+      try {
+        const id = await ensureConversation()
+        const started = await api.send(id, {
+          text,
+          attachments: attachments.map((a) => a.path),
+          model,
+          tools,
+        })
+        if (activeRef.current !== id) return true
+        streamingId.current = started.assistant.id
+        setMessages((ms) => [...ms, started.userMessage, started.assistant])
+        setRunning(true)
+        setBanner(null)
+        attach(id)
+        void refreshList()
+        return true
+      } catch (err) {
+        setBanner((err as Error).message)
+        return false
+      }
+    },
+    [ensureConversation, model, tools, attach, refreshList],
+  )
+
+  const stop = useCallback(() => {
+    const id = activeRef.current
+    if (id) api.stop(id).catch((err: Error) => setBanner(err.message))
+  }, [])
+
+  const upload = useCallback(
+    async (file: File): Promise<FileRef> => {
+      const id = await ensureConversation()
+      return (await api.upload(id, file)).file
+    },
+    [ensureConversation],
+  )
+
+  const newChat = useCallback(() => {
+    window.location.hash = ''
+    setActiveId(null)
+    setSidebarOpen(false)
+  }, [])
+
+  const remove = useCallback(
+    async (id: string) => {
+      try {
+        await api.remove(id)
+        if (activeRef.current === id) newChat()
+        await refreshList()
+      } catch (err) {
+        setBanner((err as Error).message)
+      }
+    },
+    [newChat, refreshList],
+  )
+
+  const openPreview = useCallback((file: { path: string; mtime: number }) => {
+    setPreview({ path: file.path, mtime: file.mtime })
+  }, [])
+  const closePreview = useCallback(() => setPreview(null), [])
+  const closeSidebar = useCallback(() => setSidebarOpen(false), [])
+
+  const title = conversations.find((c) => c.id === activeId)?.title ?? 'New chat'
+  const modelHasTools = config?.models.find((m) => m.id === model)?.tools ?? true
+  const empty = !activeId || (!loading && messages.length === 0)
+
+  return (
+    <div className={`app${preview ? ' has-preview' : ''}`}>
+      <Sidebar
+        conversations={conversations}
+        activeId={activeId}
+        open={sidebarOpen}
+        onClose={closeSidebar}
+        onNew={newChat}
+        onDelete={remove}
+        user={user}
+        onSignOut={onSignOut}
+      />
+      <main className="chat">
+        <header className="topbar">
+          <button
+            className="icon-btn only-narrow"
+            aria-label="Open conversations"
+            onClick={() => setSidebarOpen(true)}
+          >
+            <Menu size={20} />
+          </button>
+          <h1 className="topbar-title">{title}</h1>
+          <button className="icon-btn only-narrow" aria-label="New chat" onClick={newChat}>
+            <SquarePen size={20} />
+          </button>
+        </header>
+
+        {banner && (
+          <div className="banner" role="alert">
+            <span>{banner}</span>
+            <button className="text-btn" onClick={() => setBanner(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {empty ? (
+          <EmptyState
+            mode={!modelHasTools ? 'text' : tools.includes('genoffice') ? 'documents' : tools.includes('web') ? 'web' : 'text'}
+            onPick={(text) => void send(text, [])}
+          />
+        ) : (
+          <MessageList
+            conversationId={activeId!}
+            messages={messages}
+            running={running}
+            loading={loading}
+            onPreview={openPreview}
+          />
+        )}
+
+        <Composer
+          key={composerKey}
+          config={config}
+          model={model}
+          tools={tools}
+          running={running}
+          onModel={setModel}
+          onTools={setTools}
+          onSend={send}
+          onStop={stop}
+          onUpload={upload}
+          onError={setBanner}
+        />
+      </main>
+      {preview && activeId && (
+        <PreviewPanel
+          conversationId={activeId}
+          target={preview}
+          onClose={closePreview}
+          onError={setBanner}
+        />
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,157 @@
+import type {
+  ConversationSummary,
+  FileRef,
+  StreamEvent,
+  UiMessage,
+} from '../../server/types'
+
+export type { ConversationSummary, FileRef, Step, StreamEvent, UiMessage } from '../../server/types'
+
+export interface AppConfig {
+  models: Array<{ id: string; label: string; tools: boolean }>
+  defaultModel: string
+  servers: Array<{ id: string; label: string; description?: string }>
+  keyPresent: boolean
+}
+
+export interface PublicUser {
+  id: string
+  email: string
+  name: string
+}
+
+export interface AuthState {
+  user: PublicUser | null
+  signup: { open: boolean; needsCode: boolean; password: boolean }
+  google: boolean
+}
+
+/** Called when any request finds the session gone, so the app can show the sign-in screen. */
+let onSignedOut: (() => void) | undefined
+export function setSignedOutHandler(handler: () => void): void {
+  onSignedOut = handler
+}
+
+export interface ConversationView {
+  id: string
+  title: string
+  model: string
+  tools: string[]
+  messages: UiMessage[]
+}
+
+export interface WorkspaceFile {
+  path: string
+  size: number
+  mtime: number
+}
+
+export type Preview =
+  | { kind: 'images'; key: string; pages: string[] }
+  | { kind: 'text'; format: 'md' | 'csv' | 'html' | 'text'; text: string; truncated: boolean }
+  | { kind: 'image' }
+  | { kind: 'none' }
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`/api${path}`, init)
+  } catch {
+    throw new Error('Cannot reach the chat server. Is it running?')
+  }
+  if (res.status === 401 && !path.startsWith('/auth/')) onSignedOut?.()
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null
+    throw new Error(body?.error ?? `Request failed (${res.status})`)
+  }
+  return (await res.json()) as T
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+export const api = {
+  authState: () => request<AuthState>('/auth/state'),
+  signIn: (body: { email: string; password: string }) =>
+    request<{ user: PublicUser }>('/auth/signin', json('POST', body)),
+  signUp: (body: { email: string; password: string; name: string; code: string }) =>
+    request<{ user: PublicUser }>('/auth/signup', json('POST', body)),
+  signOut: () => request<{ ok: true }>('/auth/signout', { method: 'POST' }),
+  config: () => request<AppConfig>('/config'),
+  list: () => request<{ conversations: ConversationSummary[] }>('/conversations'),
+  create: (model: string, tools: string[]) =>
+    request<{ conversation: ConversationView }>('/conversations', json('POST', { model, tools })),
+  get: (id: string, signal?: AbortSignal) =>
+    request<{ conversation: ConversationView; running: boolean; files: WorkspaceFile[] }>(
+      `/conversations/${id}`,
+      { signal },
+    ),
+  remove: (id: string) => request<{ ok: true }>(`/conversations/${id}`, { method: 'DELETE' }),
+  send: (id: string, body: { text: string; attachments: string[]; model: string; tools: string[] }) =>
+    request<{ userMessage: UiMessage; assistant: UiMessage; title: string }>(
+      `/conversations/${id}/messages`,
+      json('POST', body),
+    ),
+  stop: (id: string) => request<{ stopped: boolean }>(`/conversations/${id}/stop`, { method: 'POST' }),
+  upload: (id: string, file: File) =>
+    request<{ file: FileRef }>(`/conversations/${id}/upload?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    }),
+  preview: (id: string, path: string, signal?: AbortSignal) =>
+    request<Preview>(`/conversations/${id}/preview?path=${encodeURIComponent(path)}`, { signal }),
+  openInApp: (id: string, path: string) =>
+    request<{ ok: true }>(`/conversations/${id}/open`, json('POST', { path })),
+  fileUrl: (id: string, path: string) =>
+    `/api/conversations/${id}/file?path=${encodeURIComponent(path)}`,
+  previewImageUrl: (id: string, key: string, name: string) =>
+    `/api/conversations/${id}/preview-image?key=${key}&name=${encodeURIComponent(name)}`,
+}
+
+/** Attaches to a running turn. Returns a function that detaches. */
+export function listen(
+  id: string,
+  onEvent: (event: StreamEvent & { idle?: boolean }) => void,
+  onDrop: () => void,
+): () => void {
+  const source = new EventSource(`/api/conversations/${id}/events`)
+  let closed = false
+  source.onmessage = (e) => {
+    const event = JSON.parse(e.data as string) as StreamEvent & { idle?: boolean }
+    if (event.type === 'done') {
+      closed = true
+      source.close()
+    }
+    onEvent(event)
+  }
+  source.onerror = () => {
+    if (closed) return
+    closed = true
+    // no auto-reconnect loop: the caller reloads the stored state and re-attaches if the turn is still going
+    source.close()
+    onDrop()
+  }
+  return () => {
+    closed = true
+    source.close()
+  }
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+export function extOf(path: string): string {
+  const i = path.lastIndexOf('.')
+  return i < 0 ? '' : path.slice(i + 1).toLowerCase()
+}
+
+export function baseName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1)
+}

@@ -1,0 +1,64 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+export const PROJECT_ROOT = resolve(here, '..')
+
+export const PORT = Number(process.env.HEYOFFICE_PORT ?? 8811)
+/** 127.0.0.1 keeps it to this machine; set HEYOFFICE_HOST=0.0.0.0 to let other machines reach it */
+export const HOST = process.env.HEYOFFICE_HOST ?? '127.0.0.1'
+export const DATA_DIR = resolve(process.env.HEYOFFICE_DATA ?? join(PROJECT_ROOT, 'data'))
+export const CONVERSATIONS_DIR = join(DATA_DIR, 'conversations')
+
+export const GENOFFICE_CLI =
+  process.env.GENOFFICE_CLI ?? '/Applications/GenOffice.app/Contents/Resources/cli/genoffice'
+
+export const GATEWAY_URL = (process.env.GATEWAY_URL ?? 'https://gateway.heyopen.dev/v1').replace(
+  /\/+$/,
+  '',
+)
+
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+export const MAX_AGENT_STEPS = 80
+export const MAX_TOOL_TEXT = 60_000
+export const MAX_LIVE_MCP = 4
+export const MCP_IDLE_MS = 10 * 60 * 1000
+
+const KEY_NAMES = ['HEYCHAT_GATEWAY_KEY', 'OPENAI_COMPATIBLE_API_KEY']
+
+function readEnvFile(path: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!existsSync(path)) return out
+  for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/.exec(line)
+    if (!m) continue
+    out[m[1]!] = m[2]!.replace(/^["']|["']$/g, '')
+  }
+  return out
+}
+
+let cachedKey: string | undefined
+
+/**
+ * The gateway key is read at run time and never stored by this app: the shell's
+ * HEYCHAT_GATEWAY_KEY first, then this project's .env.local, then the env file
+ * named by GATEWAY_ENV_FILE (default: the opendesign-tv project's .env.local).
+ */
+export function gatewayKey(): string | undefined {
+  if (cachedKey) return cachedKey
+  for (const name of KEY_NAMES) {
+    const v = process.env[name]
+    if (v) return (cachedKey = v)
+  }
+  const files = [
+    join(PROJECT_ROOT, '.env.local'),
+    process.env.GATEWAY_ENV_FILE ?? join(homedir(), 'workspace/opendesign-tv/.env.local'),
+  ]
+  for (const file of files) {
+    const env = readEnvFile(file)
+    for (const name of KEY_NAMES) if (env[name]) return (cachedKey = env[name])
+  }
+  return undefined
+}
