@@ -110,11 +110,21 @@ async function readJson<T>(req: IncomingMessage): Promise<T> {
     if (size > 2 * 1024 * 1024) throw new HttpError(413, 'Request too large')
     chunks.push(chunk)
   }
+  let body: unknown
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as T
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
   } catch {
     throw new HttpError(400, 'Invalid JSON')
   }
+  // every route reads named fields, so anything but an object (null, a list, a bare value) is a bad request
+  if (typeof body !== 'object' || body === null || Array.isArray(body))
+    throw new HttpError(400, 'Expected a JSON object')
+  return body as T
+}
+
+/** A list of strings from a request field; anything else counts as none. */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
 }
 
 async function validModel(model: unknown): Promise<string | undefined> {
@@ -328,13 +338,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const tools = validTools(body.tools)
     if (tools) conv.tools = tools
     const attachments: FileRef[] = []
-    for (const rel of (body.attachments ?? []).slice(0, 20)) {
-      const info = await stat(resolveInFiles(id, String(rel))).catch(() => undefined)
+    for (const rel of stringList(body.attachments).slice(0, 20)) {
+      const info = await stat(resolveInFiles(id, rel)).catch(() => undefined)
       if (info?.isFile())
-        attachments.push({ path: String(rel), size: info.size, mtime: info.mtimeMs, change: 'uploaded' })
+        attachments.push({ path: rel, size: info.size, mtime: info.mtimeMs, change: 'uploaded' })
     }
     const tagged: FileRef[] = []
-    for (const rel of [...new Set((body.tagged ?? []).map(String))].slice(0, 8)) {
+    for (const rel of [...new Set(stringList(body.tagged))].slice(0, 8)) {
       const info = await stat(resolveInFiles(id, rel)).catch(() => undefined)
       if (info?.isFile()) tagged.push({ path: rel, size: info.size, mtime: info.mtimeMs, change: 'uploaded' })
     }
@@ -439,7 +449,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 
   if (action === 'open' && method === 'POST') {
     const body = await readJson<{ path?: string }>(req)
-    const abs = resolveInFiles(id, body.path ?? '')
+    const abs = resolveInFiles(id, typeof body.path === 'string' ? body.path : '')
     const result = await callGenOffice(id, 'open', { file: abs })
     if (result.isError) throw new HttpError(502, `The desktop editor could not open the file: ${result.text.slice(0, 300)}`)
     return send(res, 200, { ok: true })
@@ -456,7 +466,13 @@ function publicView(conv: Awaited<ReturnType<typeof getOwned>>): unknown {
 const DIST = join(PROJECT_ROOT, 'dist')
 
 async function handleStatic(res: ServerResponse, url: URL): Promise<void> {
-  const rel = normalize(decodeURIComponent(url.pathname)).replace(/^[/\\]+/, '')
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(url.pathname)
+  } catch {
+    throw new HttpError(400, 'Bad address')
+  }
+  const rel = normalize(decoded).replace(/^[/\\]+/, '')
   let path = join(DIST, rel)
   if (!path.startsWith(DIST + sep) || !existsSync(path) || !(await stat(path)).isFile())
     path = join(DIST, 'index.html')

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
-import { basename, join, relative, resolve, sep } from 'node:path'
+import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { CONVERSATIONS_DIR } from './config'
 import { db } from './db'
 import type { Conversation, ConversationSummary, FileRef } from './types'
@@ -215,9 +215,12 @@ export function safeUploadName(raw: string): string {
   const base = basename(raw.replace(/\\/g, '/'))
     .normalize('NFC')
     .replace(/[\u0000-\u001f<>:"|?*]/g, '_')
-    .replace(/^\.+/, '')
-    .slice(0, 120)
-  return base || 'upload'
+    .replace(/^[.\s]+/, '')
+    .trimEnd()
+  if (base.length <= 120) return base || 'upload'
+  // a long name is cut in the middle so the file keeps its type
+  const ext = extname(base).slice(0, 16)
+  return base.slice(0, 120 - ext.length) + ext
 }
 
 const DELIVERABLE = new Set(['docx', 'xlsx', 'pptx', 'pdf', 'md', 'html', 'csv'])

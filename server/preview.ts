@@ -56,6 +56,17 @@ async function prune(conversationId: string, keep: string): Promise<void> {
     await rm(join(root, n), { recursive: true, force: true })
 }
 
+/** The renderer reports a failure as JSON; a reader wants its sentence, not the envelope. */
+export function renderProblem(text: string): string {
+  try {
+    const parsed = JSON.parse(text) as { message?: unknown }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim().slice(0, 300)
+  } catch {
+    // not JSON: use the text as it is
+  }
+  return text.trim().slice(0, 300) || 'the renderer gave no reason'
+}
+
 export async function getPreview(conversationId: string, relPath: string): Promise<Preview> {
   const abs = resolveInFiles(conversationId, relPath)
   const info = await stat(abs).catch(() => undefined)
@@ -95,7 +106,7 @@ export async function getPreview(conversationId: string, relPath: string): Promi
         // a readable page at panel width without multi-megabyte images
         scale: 1,
       })
-      if (result.isError) throw new HttpError(502, `Could not render a preview: ${result.text.slice(0, 300)}`)
+      if (result.isError) throw new HttpError(422, `This file could not be shown: ${renderProblem(result.text)}`)
       pages = await list()
       if (!pages.length) throw new HttpError(502, 'The renderer produced no pages')
       void prune(conversationId, key).catch(() => undefined)

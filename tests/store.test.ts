@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { HttpError, diffFiles, resolveInFiles, safeUploadName } from '../server/store'
+import { renderProblem } from '../server/preview'
 
 const ID = '11111111-2222-3333-4444-555555555555'
 
@@ -28,6 +29,13 @@ describe('safeUploadName', () => {
     expect(safeUploadName('...')).toBe('upload')
     expect(safeUploadName('')).toBe('upload')
   })
+  it('trims spaces and keeps the file type of a very long name', () => {
+    expect(safeUploadName('  notes.txt ')).toBe('notes.txt')
+    const long = safeUploadName(`${'n'.repeat(300)}.docx`)
+    expect(long).toHaveLength(120)
+    expect(long.endsWith('.docx')).toBe(true)
+    expect(safeUploadName('x'.repeat(300))).toHaveLength(120)
+  })
 })
 
 describe('diffFiles', () => {
@@ -45,5 +53,16 @@ describe('diffFiles', () => {
       { path: 'b.xlsx', size: 3, mtime: 5, change: 'updated' },
       { path: 'c.pptx', size: 9, mtime: 9, change: 'created' },
     ])
+  })
+})
+
+describe('renderProblem', () => {
+  it("shows the renderer's sentence, not its JSON envelope", () => {
+    expect(renderProblem('{"status":"error","code":3,"message":"the input document did not open"}')).toBe(
+      'the input document did not open',
+    )
+    expect(renderProblem('plain failure text')).toBe('plain failure text')
+    expect(renderProblem('{"status":"error"}')).toBe('{"status":"error"}')
+    expect(renderProblem('')).toBe('the renderer gave no reason')
   })
 })
