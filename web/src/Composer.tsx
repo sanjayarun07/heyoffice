@@ -9,6 +9,8 @@ interface Props {
   running: boolean
   onModel: (model: string) => void
   onTools: (tools: string[]) => void
+  mature: boolean
+  onMature: (on: boolean) => void
   onSend: (text: string, attachments: FileRef[], tagged: FileRef[]) => Promise<boolean>
   onStop: () => void
   onUpload: (file: File, into?: string) => Promise<{ file: FileRef; id: string }>
@@ -33,6 +35,8 @@ export const Composer = memo(function Composer({
   running,
   onModel,
   onTools,
+  mature,
+  onMature,
   onSend,
   onStop,
   onUpload,
@@ -328,6 +332,18 @@ export const Composer = memo(function Composer({
               {s.label}
             </button>
           ))}
+          {config?.matureAllowed && (
+            <button
+              type="button"
+              className={`toggle mature${mature ? ' on' : ''}`}
+              aria-pressed={mature}
+              title="Adult content for this chat. Never anyone under 18, never real people."
+              disabled={running}
+              onClick={() => onMature(!mature)}
+            >
+              18+
+            </button>
+          )}
           <span className="spacer" />
           <select
             className="model"

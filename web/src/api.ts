@@ -28,6 +28,8 @@ export interface AppConfig {
   defaultModel: string
   servers: Array<{ id: string; label: string; description?: string }>
   keyPresent: boolean
+  /** this account may switch mature content on for a chat */
+  matureAllowed?: boolean
   /** the server is the person's own computer, so a file can be opened in the desktop editor there */
   desktopEditor?: boolean
 }
@@ -55,6 +57,7 @@ export interface ConversationView {
   title: string
   model: string
   tools: string[]
+  mature?: boolean
   messages: UiMessage[]
 }
 
@@ -130,8 +133,8 @@ export const api = {
   signOut: () => request<{ ok: true }>('/auth/signout', { method: 'POST' }),
   config: () => request<AppConfig>('/config'),
   list: () => request<{ conversations: ConversationSummary[] }>('/conversations'),
-  create: (model: string, tools: string[]) =>
-    request<{ conversation: ConversationView }>('/conversations', json('POST', { model, tools })),
+  create: (model: string, tools: string[], mature?: boolean) =>
+    request<{ conversation: ConversationView }>('/conversations', json('POST', { model, tools, ...(mature ? { mature } : {}) })),
   get: (id: string, signal?: AbortSignal) =>
     request<{ conversation: ConversationView; running: boolean; files: WorkspaceFile[] }>(
       `/conversations/${id}`,
@@ -151,7 +154,7 @@ export const api = {
   library: () => request<{ references: SavedReference[]; max: number }>('/library'),
   removeReference: (id: string) => request<{ ok: true }>(`/library/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   referenceImageUrl: (id: string) => `/api/library/${encodeURIComponent(id)}/image`,
-  send: (id: string, body: { text: string; attachments: string[]; tagged: string[]; model: string; tools: string[] }) =>
+  send: (id: string, body: { text: string; attachments: string[]; tagged: string[]; model: string; tools: string[]; mature?: boolean }) =>
     request<{ userMessage: UiMessage; assistant: UiMessage; title: string }>(
       `/conversations/${id}/messages`,
       json('POST', body),

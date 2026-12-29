@@ -8,6 +8,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { MATURE, allMadeHere, refusal, screen } from './mature-lib'
 import { GATEWAY_URL, gatewayKey } from '../config'
 import {
   edit,
@@ -35,6 +36,10 @@ import { smallCopy } from './media-lib'
 const ROOT = process.cwd()
 const GENERATE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
 const EDIT_MODEL = process.env.HEYOFFICE_IMAGE_EDIT_MODEL || 'gemini-flash-image-edit'
+/** the mature lane: models without a content filter of their own, and the model that checks each request first */
+const MATURE_GENERATE_MODEL = process.env.HEYOFFICE_MATURE_IMAGE_MODEL || 'qwen-image-3-pro-uncensored'
+const MATURE_EDIT_MODEL = process.env.HEYOFFICE_MATURE_IMAGE_EDIT_MODEL || 'seedream-v5.5-edit-uncensored'
+const CHECK_MODEL = process.env.HEYOFFICE_MATURE_CHECK_MODEL || 'claude-haiku-5.5'
 const MAX_PROMPT = 4000
 /** what the chat harness will pass on to the model as a picture (base64 characters) */
 const MAX_SHOWN_BASE64 = 2_000_000
@@ -135,6 +140,12 @@ async function shown(note: string, image: ImageData, path: string) {
   return { content }
 }
 
+// the choice of model exists only in a chat with mature content switched on
+if (MATURE)
+  for (const tool of TOOLS)
+    if (tool.name === 'generate_image' || tool.name === 'edit_image')
+      (tool.inputSchema.properties as Record<string, unknown>).unfiltered = { type: 'boolean', description: 'Mature content is switched on in this chat, so you choose the model for each request. true: this request is adult content (nudity, sexual content), so it is made by a model with no content filter; it works from words and from pictures made in this chat, not from uploaded photos. false or left out: the ordinary model, which makes the better result for everything else.' }
+
 const server = new Server({ name: 'heyoffice-images', version: '0.1.0' }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS })
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
@@ -167,13 +178,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (!prompt) return fail('prompt is required')
     const key = gatewayKey()
     if (!key) return fail('Images are not available: the gateway key is not set on the server.')
+    // only a chat with mature content switched on has this choice at all; anywhere else the argument does nothing
+    const unfiltered = MATURE && args.unfiltered === true
 
     if (name === 'generate_image') {
       const shape: Shape = typeof args.shape === 'string' && args.shape in SHAPES ? (args.shape as Shape) : 'square'
-      const image = await generate(GATEWAY_URL, key, GENERATE_MODEL, prompt, shape, extra.signal)
+      if (unfiltered) {
+        const verdict = await screen(GATEWAY_URL, key, CHECK_MODEL, prompt, extra.signal)
+        if (!verdict.allow) return fail(refusal(verdict))
+      }
+      const image = await generate(GATEWAY_URL, key, unfiltered ? MATURE_GENERATE_MODEL : GENERATE_MODEL, prompt, shape, extra.signal)
       const path = await saveImage(ROOT, stemFrom(args.file_name, prompt), image)
       await record(ROOT, { path, how: 'generated', prompt, at: Date.now() })
-      return shown(`Saved as ${path}`, image, path)
+      return shown(`Saved as ${path}${unfiltered ? ' (unfiltered model)' : ''}`, image, path)
     }
 
     const paths = Array.isArray(args.images)
@@ -186,13 +203,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (problem) return fail(problem)
     }
     const sources = await Promise.all(paths.map((p) => loadImage(ROOT, p)))
+    // The unfiltered edit model is used only on pictures made in this chat. An uploaded photo may show a real
+    // person, so it goes to the ordinary model, which keeps its own filter.
+    if (unfiltered && method) return fail('unfiltered works with a plain edit, not with a method. Leave one of them out.')
+    if (unfiltered && !(await allMadeHere(ROOT, paths)))
+      return fail('Not made: the unfiltered model works only on pictures made in this chat, never on an uploaded photo, because that photo may show a real person. Without unfiltered, the ordinary model can edit it.')
+    const lane = unfiltered
+    if (lane) {
+      const verdict = await screen(GATEWAY_URL, key, CHECK_MODEL, prompt, extra.signal)
+      if (!verdict.allow) return fail(refusal(verdict))
+    }
     const image = method
       ? await editPatiently(GATEWAY_URL, key, METHODS[method as Method].model, prompt, sources, extra.signal)
-      : await edit(GATEWAY_URL, key, EDIT_MODEL, prompt, sources, extra.signal)
+      : await edit(GATEWAY_URL, key, lane ? MATURE_EDIT_MODEL : EDIT_MODEL, prompt, sources, extra.signal)
     const stem = typeof args.file_name === 'string' && args.file_name.trim() ? stemFrom(args.file_name, prompt) : stemOfPath(paths[0]!)
     const path = await saveImage(ROOT, stem, image)
     await record(ROOT, { path, how: 'edited', prompt, sources: paths, at: Date.now() })
-    return shown(`Saved as ${path} (from ${paths.join(', ')})`, image, path)
+    return shown(`Saved as ${path} (from ${paths.join(', ')}${lane ? '; unfiltered model' : ''})`, image, path)
   } catch (err) {
     return fail((err as Error).message || 'The image request failed')
   }

@@ -45,6 +45,7 @@ import {
   transcribe,
   type VideoShape,
 } from './media-lib'
+import { MATURE, allMadeHere, refusal, screen } from './mature-lib'
 import { REFRAME_FILLS, REFRAME_FOCUS, REFRAME_SHAPES, sameShape, type ReframeFill, type ReframeFocus, type ReframeShape } from './reframe-lib'
 import { ENTERS, MOTION_FPS, MOTION_MAX_LAYERS, MOTION_MAX_SECONDS, MOTION_SHAPES, parseMotion } from './motion-lib'
 import { CLIP_MODELS, estimate, pricesFrom, readPlan } from './pricing'
@@ -75,6 +76,9 @@ const MAX_TALKING_SECONDS = 60
 const IMAGE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
 /** looks at a few frames to find the subject a crop should stay on; about a cent a clip */
 const LOOK_MODEL = process.env.HEYOFFICE_LOOK_MODEL || 'claude-haiku-5.5'
+/** the mature lane's clip model, and the model that checks each request before it */
+const MATURE_VIDEO_MODEL = process.env.HEYOFFICE_MATURE_VIDEO_MODEL || 'wan-3.0-uncensored'
+const CHECK_MODEL = process.env.HEYOFFICE_MATURE_CHECK_MODEL || 'claude-haiku-5.5'
 const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
 const DEFAULT_VOICE = process.env.HEYOFFICE_VOICE || 'af_heart'
 const MIN_SECONDS = 4
@@ -390,6 +394,11 @@ const MAX_REFRAME_SECONDS = 600
 const clock = (seconds: number): string => `${seconds.toFixed(1)} s`
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
+// the choice of model exists only in a chat with mature content switched on
+if (MATURE)
+  for (const tool of TOOLS)
+    if (tool.name === 'generate_video') (tool.inputSchema.properties as Record<string, unknown>).unfiltered = { type: 'boolean', description: 'Mature content is switched on in this chat, so you choose the model for each request. true: this request is adult content (nudity, sexual content), so it is made by a model with no content filter; it works from words and from pictures made in this chat, not from uploaded photos. false or left out: the ordinary model, which makes the better clip for everything else; with it, model, quality and reference_images are not used.' }
+
 const server = new Server({ name: 'heyoffice-media', version: '0.1.0' }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS })
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
@@ -496,10 +505,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       // the presenter model has one size, so a draft of it would be a full-price clip under another name
       const draft = str(args.quality) === 'draft' && model !== 'presenter'
       const takes = Math.min(MAX_TAKES, Math.max(1, Math.round(Number(args.takes) || 1)))
+      // The unfiltered clip model works from words and from pictures made in this chat. An uploaded photo may show
+      // a real person, so a clip that starts from one is made by the ordinary models, which keep their own filters.
+      const lane = MATURE && args.unfiltered === true
+      if (lane && !(await allMadeHere(ROOT, [startPath || fromPath, endPath, ...refPaths].filter(Boolean))))
+        return fail('Not made: the unfiltered model works only from words and from pictures made in this chat, never from an uploaded photo, because that photo may show a real person. Without unfiltered, the ordinary model can use it.')
+      if (lane) {
+        const verdict = await screen(GATEWAY_URL, key, CHECK_MODEL, prompt, extra.signal)
+        if (!verdict.allow) return fail(refusal(verdict))
+      }
       const request = {
         gateway: GATEWAY_URL,
         key,
-        model: model === 'presenter' ? PRESENTER_MODEL : model === 'premium' ? PREMIUM_MODEL : VIDEO_MODEL,
+        model: lane ? MATURE_VIDEO_MODEL : model === 'presenter' ? PRESENTER_MODEL : model === 'premium' ? PREMIUM_MODEL : VIDEO_MODEL,
         prompt,
         seconds,
         size: (draft ? DRAFT_SHAPES : VIDEO_SHAPES)[shape],
@@ -515,7 +533,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         await fill(target, (tmp) => writeFile(tmp, bytes))
         const info = await probe(target.abs)
         await record(ROOT, { path: target.rel, how: 'video', prompt, sources: sources.length ? sources : undefined, seconds: info.seconds, at: Date.now() })
-        const note = `Saved as ${target.rel}: ${clock(info.seconds)}, ${info.width}x${info.height}${draft ? ' (draft)' : ''}, ${info.hasAudio ? 'with sound' : 'silent'}`
+        const note = `Saved as ${target.rel}: ${clock(info.seconds)}, ${info.width}x${info.height}${draft ? ' (draft)' : ''}${lane ? ' (unfiltered model)' : ''}, ${info.hasAudio ? 'with sound' : 'silent'}`
         return withFrames(note, target.abs, info)
       }
       if (takes === 1) return save(await generateVideo(request), stem)

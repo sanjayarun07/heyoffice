@@ -186,16 +186,24 @@ async function gated<T>(server: ToolServer, signal: AbortSignal | undefined, run
   }
 }
 
-function keyOf(server: ToolServer, conversationId: string): string {
-  return server.scope === 'conversation' ? `${server.id}:${conversationId}` : server.id
+/** the servers that call image and video models: a chat in the mature lane gets its own processes of these */
+const LANE_SERVERS = new Set(['images', 'media'])
+const inLane = (server: ToolServer, mature: boolean): boolean => mature && server.scope === 'conversation' && LANE_SERVERS.has(server.id)
+
+function keyOf(server: ToolServer, conversationId: string, mature = false): string {
+  // the chat's id stays last: closing a chat finds its processes by that ending
+  return server.scope === 'conversation' ? `${server.id}${inLane(server, mature) ? '+mature' : ''}:${conversationId}` : server.id
 }
 
-async function connect(server: ToolServer, conversationId: string): Promise<Conn> {
+async function connect(server: ToolServer, conversationId: string, mature = false): Promise<Conn> {
   const client = new Client({ name: 'heyoffice', version: '0.1.0' })
   if (server.transport === 'stdio') {
     const env: Record<string, string> = {}
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v
     Object.assign(env, server.env)
+    // never inherited from the shell that started the app: only a chat in the lane gets it
+    delete env.HEYOFFICE_MATURE
+    if (inLane(server, mature)) env.HEYOFFICE_MATURE = '1'
     let cwd: string | undefined = server.cwd
     if (server.scope === 'conversation') {
       cwd = filesDir(conversationId)
@@ -258,11 +266,11 @@ async function connect(server: ToolServer, conversationId: string): Promise<Conn
   }
 }
 
-function getConn(server: ToolServer, conversationId: string): Promise<Conn> {
-  const key = keyOf(server, conversationId)
+function getConn(server: ToolServer, conversationId: string, mature = false): Promise<Conn> {
+  const key = keyOf(server, conversationId, mature)
   let pending = conns.get(key)
   if (!pending) {
-    const mine = (pending = connect(server, conversationId))
+    const mine = (pending = connect(server, conversationId, mature))
     conns.set(key, mine)
     mine.then(
       (c) => {
@@ -298,13 +306,13 @@ export interface Toolset {
 }
 
 /** Connects the servers enabled for this turn. No enabled server gives an empty toolset: plain text chat. */
-export async function getToolset(conversationId: string, enabled: string[]): Promise<Toolset> {
+export async function getToolset(conversationId: string, enabled: string[], mature = false): Promise<Toolset> {
   const wanted = SERVERS.filter((s) => enabled.includes(s.id))
   // each process is held from the moment it is ready: while a slower one is still starting, an unheld one
   // could be closed as idle by another chat and this turn would be left with a dead connection
   const settled = await Promise.allSettled(
     wanted.map((s) =>
-      getConn(s, conversationId).then((c) => {
+      getConn(s, conversationId, mature).then((c) => {
         c.held++
         c.lastUsed = Date.now()
         return c

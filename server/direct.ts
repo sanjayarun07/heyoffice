@@ -8,6 +8,7 @@ import { syncFiles } from './filesync'
 import { SERVERS, getToolset, type ToolImage } from './mcp'
 import { HttpError, filesDir, scanFiles } from './store'
 import { fileUrl, notify } from './webhooks'
+import { isMature } from './mature'
 import type { Conversation } from './types'
 
 export interface DirectTool {
@@ -47,7 +48,7 @@ function forget(): void {
 }
 
 export async function listDirectTools(conv: Conversation): Promise<{ tools: DirectTool[]; unavailable: string[] }> {
-  const toolset = await getToolset(conv.id, ALL_SERVERS)
+  const toolset = await getToolset(conv.id, ALL_SERVERS, await isMature(conv))
   try {
     return {
       tools: toolset.tools.map((t) => ({ name: t.function.name, description: t.function.description, parameters: t.function.parameters })),
@@ -60,7 +61,7 @@ export async function listDirectTools(conv: Conversation): Promise<{ tools: Dire
 
 async function run(conv: Conversation, name: string, args: Record<string, unknown>): Promise<DirectResult> {
   const before = await scanFiles(conv.id)
-  const toolset = await getToolset(conv.id, ALL_SERVERS)
+  const toolset = await getToolset(conv.id, ALL_SERVERS, await isMature(conv))
   try {
     if (!toolset.tools.some((t) => t.function.name === name)) {
       const missing = toolset.unavailable.length ? ` Not reachable right now: ${toolset.unavailable.map((u) => u.label).join(', ')}.` : ''

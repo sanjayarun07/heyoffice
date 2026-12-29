@@ -288,6 +288,14 @@ background, and a garment from one picture on the person in another. They take a
 request the gateway times out on is sent once more. The models are `image-upscaler`, `background-remover`
 and `virtual-try-on`, or `HEYOFFICE_UPSCALE_MODEL`, `HEYOFFICE_CUTOUT_MODEL` and `HEYOFFICE_TRY_ON_MODEL`.
 
+## Mature content
+
+Off for everyone by default. `HEYOFFICE_MATURE_USERS` (comma-separated emails) lists the accounts that may switch it on, and those accounts get an **18+** switch in the message box, per chat. It is checked from that list every time a chat is used, so taking an account off the list ends it for its existing chats too (`server/mature.ts`).
+
+With it on, the assistant chooses the model for each request. Ordinary requests still go to the ordinary models. For adult content, `generate_image`, `edit_image` and `generate_video` take `unfiltered: true` and use models with no content filter of their own (`HEYOFFICE_MATURE_IMAGE_MODEL`, `HEYOFFICE_MATURE_IMAGE_EDIT_MODEL`, `HEYOFFICE_MATURE_VIDEO_MODEL`), and a chat left on Auto runs an adult request on `HEYOFFICE_MATURE_CHAT_MODEL`. With it off, that argument does not exist and only the ordinary models are used.
+
+Two limits are enforced in the tools, before an unfiltered model is called (`server/tools/mature-lib.ts`): no sexual or nude content involving anyone under 18 or made to look under 18, and none of a real, identifiable person. Each request is checked by `HEYOFFICE_MATURE_CHECK_MODEL`; a request that cannot be checked is not made. The unfiltered models work only from words and from pictures made in the chat, never from an uploaded photo.
+
 ## API and MCP
 
 Every feature is reachable from other programs. An access key (`ho_…`, made under **API and MCP** in the

@@ -102,6 +102,10 @@ music tools spend the account's gateway credit, exactly as they do for the assis
 - The MCP endpoint keeps no session, so it sends no progress notifications; use `wait_seconds` and the
   follow-up tools.
 
+## Mature content
+
+For an account the server allows (`HEYOFFICE_MATURE_USERS`), `POST /api/conversations`, `PATCH /api/conversations/:id` and `POST /api/conversations/:id/messages` take `"mature": true` or `false`. Any other account gets `403`. In such a chat `generate_image`, `edit_image` and `generate_video` accept `"unfiltered": true`; see the README for the limits.
+
 ## Webhooks
 
 Instead of asking again and again whether work has finished, give HeyOffice an address and it will tell you. Add one under

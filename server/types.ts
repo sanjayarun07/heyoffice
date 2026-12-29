@@ -59,6 +59,8 @@ export interface Conversation {
   model: string
   /** ids of the tool servers this conversation may use; empty means plain text chat */
   tools: string[]
+  /** the person switched mature content on for this chat; it counts only while their account is allowed to (server/mature.ts) */
+  mature?: boolean
   createdAt: number
   updatedAt: number
   messages: UiMessage[]

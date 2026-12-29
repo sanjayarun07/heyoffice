@@ -54,6 +54,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const [loading, setLoading] = useState(false)
   const [model, setModel] = useState('')
   const [tools, setTools] = useState<string[]>([])
+  /** mature content for this chat; only an allowed account is ever shown the switch */
+  const [mature, setMature] = useState(false)
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
   // the board, timeline and assets of the open chat; it shares the right-hand side with the preview
   const [workspace, setWorkspace] = useState(false)
@@ -178,6 +180,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       settingsFor.current = id
       setModel(data.conversation.model)
       setTools(data.conversation.tools)
+      setMature(!!data.conversation.mature)
     }
     setRunning(data.running)
     return data.running
@@ -359,7 +362,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     if (activeRef.current) return Promise.resolve(activeRef.current)
     // two callers at once (a double click, or several files dropped together) share one new chat
     creating.current ??= api
-      .create(model, tools)
+      .create(model, tools, mature)
       .then(({ conversation }) => {
         adopted.current = conversation.id
         settingsFor.current = conversation.id
@@ -372,7 +375,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         creating.current = null
       })
     return creating.current
-  }, [model, tools])
+  }, [model, tools, mature])
 
   const send = useCallback(
     async (text: string, attachments: FileRef[], tagged: FileRef[] = [], withTools?: string[]): Promise<boolean> => {
@@ -386,6 +389,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           tagged: tagged.map((a) => a.path),
           model,
           tools: withTools ?? tools,
+          // sent only by an account that has the switch: for everyone else the field would be refused when on
+          ...(config?.matureAllowed ? { mature } : {}),
         })
         if (activeRef.current !== id) return true
         loadSeq.current++
@@ -404,7 +409,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         sendingRef.current = false
       }
     },
-    [ensureConversation, model, tools, attach, refreshList],
+    [ensureConversation, model, tools, mature, config?.matureAllowed, attach, refreshList],
   )
 
   const toggleTag = useCallback((file: FileRef) => {
@@ -460,6 +465,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     setActiveId(null)
     setPage(null)
     setSidebarOpen(false)
+    // a new chat starts with mature content off: it is chosen per chat, not left on
+    setMature(false)
   }, [])
 
   const remove = useCallback(
@@ -636,6 +643,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             running={running}
             onModel={setModel}
             onTools={setTools}
+            mature={mature}
+            onMature={setMature}
             onSend={send}
             onStop={stop}
             onUpload={upload}

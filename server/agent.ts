@@ -1,5 +1,7 @@
+import { MATURE_CHAT_MODEL, MATURE_CHECK_MODEL, MATURE_HELD_NOTES, MATURE_NOTES, adultRequest, isMature, isUnfilteredModel } from './mature'
+import { screen } from './tools/mature-lib'
 import { randomUUID } from 'node:crypto'
-import { MAX_AGENT_STEPS, MAX_TOOL_TEXT, setting } from './config'
+import { MAX_AGENT_STEPS, MAX_TOOL_TEXT, setting, GATEWAY_URL, gatewayKey } from './config'
 import { syncFiles } from './filesync'
 import { IMAGE_PLACEHOLDER, runLoop } from './loop'
 import { db } from './db'
@@ -170,15 +172,37 @@ export const AUTO_TOOLS_MODEL = setting('HEYOFFICE_AUTO_TOOLS_MODEL')
 export async function runTurn(input: TurnInput): Promise<void> {
   // a model the gateway does not report tool calling for gets a plain text turn
   const model = await findModel(input.conv.model)
-  const toolset = await getToolset(input.conv.id, model && !model.tools ? [] : input.conv.tools)
+  const lane = await laneFor(input)
+  const toolset = await getToolset(input.conv.id, model && !model.tools ? [] : input.conv.tools, lane === 'on')
   try {
-    await turn(input, toolset, !model || model.tools)
+    await turn(input, toolset, !model || model.tools, lane)
   } finally {
     toolset.release()
   }
 }
 
-async function turn(input: TurnInput, toolset: Toolset, modelCallsTools: boolean): Promise<void> {
+/** the last few things the person said, this turn's request last */
+const recentWords = (input: TurnInput): string[] =>
+  [...input.conv.messages.filter((m) => m.role === 'user').map((m) => m.text ?? ''), input.userText].filter(Boolean).slice(-3)
+
+/**
+ * Whether this turn runs with mature content: 'off' for a chat that does not have it, 'on' for one that does,
+ * and 'held' when the chat has it but what the person is asking for crosses one of its limits. The check is on
+ * the person's own words: the model that writes the prompts could otherwise reword "my coworker" into "a
+ * fictional woman" and the tools would see nothing wrong. A held turn runs on the ordinary models only.
+ */
+async function laneFor(input: TurnInput): Promise<'off' | 'on' | 'held'> {
+  if (!(await isMature(input.conv))) return 'off'
+  const key = gatewayKey()
+  if (!key) return 'held'
+  const said = recentWords(input)
+    .map((text, i) => `Message ${i + 1}: ${text.slice(0, 2000)}`)
+    .join('\n')
+  const verdict = await screen(GATEWAY_URL, key, MATURE_CHECK_MODEL, said, input.signal)
+  return verdict.allow ? 'on' : 'held'
+}
+
+async function turn(input: TurnInput, toolset: Toolset, modelCallsTools: boolean, laneState: 'off' | 'on' | 'held' = 'off'): Promise<void> {
   const { conv, assistant, signal, emit } = input
   // read once, so the system prompt (and its cache) stays the same for the whole turn
   const memories = conv.userId
@@ -212,18 +236,28 @@ async function turn(input: TurnInput, toolset: Toolset, modelCallsTools: boolean
         ...memTools,
       ]
     : memTools
+  const lane = laneState === 'on'
   const system = [
     systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable),
     ...(toolset.tools.length ? [skillNotes(leadSkills, workerSkills), DELEGATE_NOTES, REVIEW_NOTES] : []),
     memoryNotes(memories, memTools.length > 0),
     libraryNotes(saved, withLibrary),
+    ...(lane ? [MATURE_NOTES] : laneState === 'held' ? [MATURE_HELD_NOTES] : []),
   ]
     .filter(Boolean)
     .join('\n\n')
   // "Auto" lets the gateway pick a model for each request, and for work with tools it often picks one that
   // announces steps without taking them. When a model is named for that case, tool work runs on it; plain
   // text chat stays on Auto.
-  const agentModel = conv.model === 'auto-model' && toolset.tools.length > 0 && AUTO_TOOLS_MODEL ? AUTO_TOOLS_MODEL : conv.model
+  // In a chat with mature content on and the model left on Auto, the turn runs on the model suited to the
+  // request: the unfiltered chat model when it asks for adult content, the usual choice for everything else.
+  // A model the person picked by name is always respected.
+  const recent = recentWords(input)
+  const adult = lane && conv.model === 'auto-model' && (await findModel(MATURE_CHAT_MODEL)) ? await adultRequest(recent, signal) : false
+  // An unfiltered chat model picked by name writes only in a chat with mature content on. Anywhere else (the
+  // switch is off, or the account was taken off the list) the turn runs on Auto instead.
+  const chosen = !lane && isUnfilteredModel(conv.model) ? 'auto-model' : conv.model
+  const agentModel = adult ? MATURE_CHAT_MODEL : chosen === 'auto-model' && toolset.tools.length > 0 && AUTO_TOOLS_MODEL ? AUTO_TOOLS_MODEL : chosen
   const systemMessage: LlmMessage = {
     role: 'system',
     // the breakpoint lets Claude models cache the tool list and system prompt across rounds

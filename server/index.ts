@@ -46,6 +46,7 @@ import { removeRemoteFiles, syncFiles } from './filesync'
 import { workspaceOf } from './workspace'
 import { MAX_WAIT_SECONDS, callDirectTool, directJob, listDirectTools } from './direct'
 import { handlePublicMcp } from './public-mcp'
+import { isUnfilteredModel, matureAllowed } from './mature'
 import { MAX_WEBHOOKS, WEBHOOK_EVENTS, createWebhook, listWebhooks, removeWebhook, testWebhook } from './webhooks'
 import { handOver, isRunning, runningCount, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
@@ -315,7 +316,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (parts[1] === 'config' && method === 'GET') {
-    const { models, live } = await getModels()
+    const { models: all, live } = await getModels()
+    // chat models with their filter removed are offered only to an account that may switch mature content on
+    const models = matureAllowed(user.email) ? all : all.filter((m) => !isUnfilteredModel(m.id))
     return send(res, 200, {
       models,
       modelsLive: live,
@@ -324,6 +327,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       keyPresent: !!gatewayKey(),
       // which model runs tool work when a chat is on Auto; null means Auto itself does
       autoToolsModel: AUTO_TOOLS_MODEL ?? null,
+      // whether this account may switch mature content on for a chat
+      matureAllowed: matureAllowed(user.email),
       // whether the page shows "Open in editor"
       desktopEditor: DESKTOP_EDITOR,
     })
@@ -399,12 +404,17 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (method === 'GET')
       return send(res, 200, { conversations: await listConversations(user.id, legacy) })
     if (method === 'POST') {
-      const body = await readJson<{ model?: string; tools?: string[] }>(req)
+      const body = await readJson<{ model?: string; tools?: string[]; mature?: boolean }>(req)
+      const lane = wantsMature(body.mature, user.email)
       const conv = await createConversation(
         user.id,
         (await validModel(body.model)) ?? (await defaultModel()),
         validTools(body.tools) ?? SERVERS.map((s) => s.id),
       )
+      if (lane) {
+        conv.mature = true
+        await saveConversation(conv)
+      }
       return send(res, 201, { conversation: publicView(conv), running: false, files: [] })
     }
     throw new HttpError(405, 'Method not allowed')
@@ -421,7 +431,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       return send(res, 200, { conversation: publicView(conv), running: isRunning(id) || runningElsewhere(id) || !!conv.turn, files })
     }
     if (method === 'PATCH') {
-      const body = await readJson<{ title?: string; model?: string; tools?: string[] }>(req)
+      const body = await readJson<{ title?: string; model?: string; tools?: string[]; mature?: boolean }>(req)
+      const lane = wantsMature(body.mature, user.email)
       // A turn running on another server saves the whole conversation as it goes: a change written from here
       // would be undone by its next save, or would write over its finished reply.
       if (runningElsewhere(id) || (!isRunning(id) && conv.turn))
@@ -432,6 +443,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (model) conv.model = model
       const tools = validTools(body.tools)
       if (tools) conv.tools = tools
+      if (lane !== undefined) conv.mature = lane || undefined
       await saveConversation(conv)
       return send(res, 200, { ok: true })
     }
@@ -452,7 +464,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       tagged?: string[]
       model?: string
       tools?: string[]
+      mature?: boolean
     }>(req)
+    const lane = wantsMature(body.mature, user.email)
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     if (!text) throw new HttpError(400, 'Message is empty')
     if (text.length > 200_000) throw new HttpError(413, 'Message is too long')
@@ -461,6 +475,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (model) conv.model = model
     const tools = validTools(body.tools)
     if (tools) conv.tools = tools
+    if (lane !== undefined) conv.mature = lane || undefined
     const attachments: FileRef[] = []
     for (const rel of stringList(body.attachments).slice(0, 20)) {
       const info = await stat(resolveInFiles(id, rel)).catch(() => undefined)
@@ -624,6 +639,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   throw new HttpError(404, 'Not found')
+}
+
+/** What a request says about mature content: on, off, or nothing. Asking for it without being allowed is refused, not ignored. */
+function wantsMature(value: unknown, email: string): boolean | undefined {
+  if (typeof value !== 'boolean') return undefined
+  if (value && !matureAllowed(email)) throw new HttpError(403, 'Mature content is not switched on for this account')
+  return value
 }
 
 function publicView(conv: Awaited<ReturnType<typeof getOwned>>): unknown {
