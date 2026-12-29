@@ -8,6 +8,15 @@ export const PROJECT_ROOT = resolve(here, '..')
 export const PORT = Number(process.env.HEYOFFICE_PORT ?? 8811)
 /** 127.0.0.1 keeps it to this machine; set HEYOFFICE_HOST=0.0.0.0 to let other machines reach it */
 export const HOST = process.env.HEYOFFICE_HOST ?? '127.0.0.1'
+/**
+ * Whether "Open in editor" can work: it opens the file in the GenOffice app on the machine this server runs on,
+ * so it is only of use when that is the person's own computer. A server with a public address, or one that
+ * other machines can reach, has nobody at its screen, and a file left open there blocks the next edit.
+ */
+export function desktopEditorHere(host: string, publicUrl: string | undefined): boolean {
+  return !publicUrl && /^(localhost|127\.0\.0\.1|::1|\[::1\])$/i.test(host.trim())
+}
+
 export const DATA_DIR = resolve(process.env.HEYOFFICE_DATA ?? join(PROJECT_ROOT, 'data'))
 export const CONVERSATIONS_DIR = join(DATA_DIR, 'conversations')
 

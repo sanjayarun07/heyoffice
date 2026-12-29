@@ -19,6 +19,8 @@ export interface AppConfig {
   defaultModel: string
   servers: Array<{ id: string; label: string; description?: string }>
   keyPresent: boolean
+  /** the server is the person's own computer, so a file can be opened in the desktop editor there */
+  desktopEditor?: boolean
 }
 
 export interface PublicUser {

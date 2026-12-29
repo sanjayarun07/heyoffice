@@ -574,6 +574,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           target={preview}
           onClose={closePreview}
           onError={setBanner}
+          canOpenInEditor={config?.desktopEditor === true}
         />
       )}
     </div>

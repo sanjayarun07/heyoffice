@@ -40,11 +40,14 @@ export function PreviewPanel({
   target,
   onClose,
   onError,
+  canOpenInEditor,
 }: {
   conversationId: string
   target: PreviewTarget
   onClose: () => void
   onError: (message: string) => void
+  /** the server is the person's own computer: only then can a file be opened in the desktop editor */
+  canOpenInEditor: boolean
 }) {
   const [state, setState] = useState<State>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
@@ -93,7 +96,7 @@ export function PreviewPanel({
           {name}
         </h2>
         {/* the editor opens documents; a picture has nothing to edit there */}
-        {!/\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|m4a)$/i.test(target.path) && (
+        {canOpenInEditor && !/\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|m4a)$/i.test(target.path) && (
           <button className="btn" onClick={() => void openInApp()} disabled={opening}>
             <ExternalLink size={16} />
             <span className="btn-label">{opening ? 'Opening…' : 'Open in editor'}</span>

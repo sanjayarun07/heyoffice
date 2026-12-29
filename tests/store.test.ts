@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { HttpError, diffFiles, resolveInFiles, safeUploadName } from '../server/store'
 import { renderProblem } from '../server/preview'
+import { desktopEditorHere } from '../server/config'
 
 const ID = '11111111-2222-3333-4444-555555555555'
 
@@ -64,5 +65,20 @@ describe('renderProblem', () => {
     expect(renderProblem('plain failure text')).toBe('plain failure text')
     expect(renderProblem('{"status":"error"}')).toBe('{"status":"error"}')
     expect(renderProblem('')).toBe('the renderer gave no reason')
+  })
+})
+
+describe('desktopEditorHere', () => {
+  it('offers the desktop editor only on the person’s own computer', () => {
+    expect(desktopEditorHere('127.0.0.1', undefined)).toBe(true)
+    expect(desktopEditorHere('localhost', undefined)).toBe(true)
+    expect(desktopEditorHere('::1', undefined)).toBe(true)
+  })
+  it('does not offer it on a server', () => {
+    // behind a reverse proxy the server still listens on 127.0.0.1: the public address is what marks it as a server
+    expect(desktopEditorHere('127.0.0.1', 'https://heyoffice.example.com')).toBe(false)
+    expect(desktopEditorHere('0.0.0.0', undefined)).toBe(false)
+    expect(desktopEditorHere('192.168.1.20', undefined)).toBe(false)
+    expect(desktopEditorHere('0.0.0.0', 'https://heyoffice.example.com')).toBe(false)
   })
 })

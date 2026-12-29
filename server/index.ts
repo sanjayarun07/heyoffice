@@ -7,6 +7,7 @@ import { basename, extname, join, normalize, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import {
   HOST,
+  desktopEditorHere,
   MAX_UPLOAD_BYTES,
   GENOFFICE_CLI,
   PORT,
@@ -85,6 +86,8 @@ const EXTRA_HOSTS = new Set(
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean),
 )
+/** the desktop editor is offered only where this server is the person's own computer */
+const DESKTOP_EDITOR = desktopEditorHere(HOST, PUBLIC_URL)
 const hostAllowed = (host: string): boolean => LOCAL_HOST.test(host) || EXTRA_HOSTS.has(host.toLowerCase())
 
 function originOf(req: IncomingMessage): string {
@@ -289,6 +292,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       keyPresent: !!gatewayKey(),
       // which model runs tool work when a chat is on Auto; null means Auto itself does
       autoToolsModel: AUTO_TOOLS_MODEL ?? null,
+      // whether the page shows "Open in editor"
+      desktopEditor: DESKTOP_EDITOR,
     })
   }
 
@@ -495,6 +500,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (action === 'open' && method === 'POST') {
+    // refused here as well as hidden in the page: an old tab or a hand-made request must not open a window on a server
+    if (!DESKTOP_EDITOR) throw new HttpError(404, 'Opening a file in the desktop editor is only available when HeyOffice runs on your own computer. Download the file instead.')
     const body = await readJson<{ path?: string }>(req)
     const abs = resolveInFiles(id, typeof body.path === 'string' ? body.path : '')
     const result = await callGenOffice(id, 'open', { file: abs })
