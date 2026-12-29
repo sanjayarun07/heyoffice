@@ -1,5 +1,5 @@
 import { Menu, SquarePen } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   MAX_TAGS,
   api,
@@ -52,6 +52,15 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const frame = useRef(0)
   /** a conversation this tab just created and is already showing: no reload needed when it becomes active */
   const adopted = useRef<string | null>(null)
+  /** the chat whose stored model and tools are already in the pickers: a later reload must not undo a choice made since */
+  const settingsFor = useRef<string | null>(null)
+  /** counts loads and sends, so a reload that was asked for before a newer one cannot overwrite it */
+  const loadSeq = useRef(0)
+  const creating = useRef<Promise<string> | null>(null)
+  const sendingRef = useRef(false)
+  const looking = useRef(false)
+  /** length of the reply being streamed, to pace how often it is redrawn */
+  const streamedLen = useRef(0)
 
   const refreshList = useCallback(async () => {
     try {
@@ -98,11 +107,17 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   }, [])
 
   const load = useCallback(async (id: string, signal?: AbortSignal): Promise<boolean> => {
+    const seq = ++loadSeq.current
     const data = await api.get(id, signal)
     if (activeRef.current !== id) return false
+    // a message was sent, or a newer reload started, while this one was on its way: its picture is out of date
+    if (seq !== loadSeq.current) return data.running
     setMessages(data.conversation.messages)
-    setModel(data.conversation.model)
-    setTools(data.conversation.tools)
+    if (settingsFor.current !== id) {
+      settingsFor.current = id
+      setModel(data.conversation.model)
+      setTools(data.conversation.tools)
+    }
     setRunning(data.running)
     return data.running
   }, [])
@@ -116,6 +131,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           case 'snapshot':
             pendingText.current = ''
             streamingId.current = event.message.id
+            streamedLen.current = event.message.text.length
             setMessages((ms) =>
               ms.some((m) => m.id === event.message.id)
                 ? ms.map((m) => (m.id === event.message.id ? event.message : m))
@@ -124,8 +140,14 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             break
           case 'text':
             pendingText.current += event.delta
-            // at most one re-render (and one Markdown parse) every 60 ms, however fast the tokens arrive
-            if (!frame.current) frame.current = window.setTimeout(flushText, 60)
+            streamedLen.current += event.delta.length
+            // One re-render (and one Markdown parse of the whole reply so far) per interval, however fast the
+            // tokens arrive. The parse grows with the reply, so a long reply is redrawn less often.
+            if (!frame.current)
+              frame.current = window.setTimeout(
+                flushText,
+                streamedLen.current > 12_000 ? 240 : streamedLen.current > 4_000 ? 120 : 60,
+              )
             break
           case 'step':
             flushText()
@@ -153,7 +175,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             flushText()
             streamingId.current = null
             detachRef.current = null
-            setRunning(false)
+            // "idle" means this server is not running the turn, not that it is over: the reload below decides
+            if (!event.idle) setRunning(false)
             // the stored conversation is the source of truth once the turn is over
             void load(id)
               .then((stillRunning) => {
@@ -173,15 +196,21 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       const onDrop = () => {
         if (activeRef.current !== id) return
         detachRef.current = null
-        // the connection dropped, not the turn: reload and re-attach if it is still going
-        setTimeout(() => {
-          if (activeRef.current !== id) return
-          load(id)
-            .then((stillRunning) => {
-              if (stillRunning && activeRef.current === id) attach(id)
-            })
-            .catch((err: Error) => setBanner(err.message))
-        }, 1500)
+        // The connection dropped, not the turn: reload and re-attach if it is still going. A server that is
+        // restarting may not answer the first time, so keep trying, slower each time, while this chat is open.
+        const retry = (wait: number) =>
+          setTimeout(() => {
+            if (activeRef.current !== id || detachRef.current) return
+            load(id)
+              .then((stillRunning) => {
+                if (stillRunning && activeRef.current === id && !detachRef.current) attach(id)
+              })
+              .catch((err: Error) => {
+                setBanner(`${err.message} Trying again…`)
+                retry(Math.min(wait * 2, 15_000))
+              })
+          }, wait)
+        retry(1500)
       }
       detachRef.current = listen(id, onEvent, onDrop)
     },
@@ -196,8 +225,10 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     setPreview(null)
     setSidebarOpen(false)
     if (!activeId) {
+      settingsFor.current = null
       setMessages([])
       setRunning(false)
+      setLoading(false)
       setComposerKey((k) => k + 1)
       setTags([])
       return
@@ -230,12 +261,17 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   useEffect(() => {
     const onVisible = () => {
       const id = activeRef.current
-      if (document.visibilityState !== 'visible' || !id || detachRef.current) return
+      // coming back to the tab fires both events: one look is enough
+      if (document.visibilityState !== 'visible' || !id || detachRef.current || looking.current) return
+      looking.current = true
       load(id)
         .then((isRunning) => {
           if (isRunning && activeRef.current === id && !detachRef.current) attach(id)
         })
         .catch(() => undefined)
+        .finally(() => {
+          looking.current = false
+        })
       void refreshList()
     }
     document.addEventListener('visibilitychange', onVisible)
@@ -254,18 +290,29 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     [],
   )
 
-  const ensureConversation = useCallback(async (): Promise<string> => {
-    if (activeRef.current) return activeRef.current
-    const { conversation } = await api.create(model, tools)
-    adopted.current = conversation.id
-    activeRef.current = conversation.id
-    window.location.hash = `#/c/${conversation.id}`
-    setActiveId(conversation.id)
-    return conversation.id
+  const ensureConversation = useCallback((): Promise<string> => {
+    if (activeRef.current) return Promise.resolve(activeRef.current)
+    // two callers at once (a double click, or several files dropped together) share one new chat
+    creating.current ??= api
+      .create(model, tools)
+      .then(({ conversation }) => {
+        adopted.current = conversation.id
+        settingsFor.current = conversation.id
+        activeRef.current = conversation.id
+        window.location.hash = `#/c/${conversation.id}`
+        setActiveId(conversation.id)
+        return conversation.id
+      })
+      .finally(() => {
+        creating.current = null
+      })
+    return creating.current
   }, [model, tools])
 
   const send = useCallback(
     async (text: string, attachments: FileRef[], tagged: FileRef[] = []): Promise<boolean> => {
+      if (sendingRef.current) return false
+      sendingRef.current = true
       try {
         const id = await ensureConversation()
         const started = await api.send(id, {
@@ -276,7 +323,9 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           tools,
         })
         if (activeRef.current !== id) return true
+        loadSeq.current++
         streamingId.current = started.assistant.id
+        streamedLen.current = 0
         setMessages((ms) => [...ms, started.userMessage, started.assistant])
         setRunning(true)
         setBanner(null)
@@ -286,6 +335,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       } catch (err) {
         setBanner((err as Error).message)
         return false
+      } finally {
+        sendingRef.current = false
       }
     },
     [ensureConversation, model, tools, attach, refreshList],
@@ -302,13 +353,28 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   }, [])
 
   /** every picture in this chat, newest first, for the tag picker */
-  const chatImages = useMemo(() => {
+  const imagesRef = useRef<FileRef[]>([])
+  const chatImages = (() => {
     const byPath = new Map<string, FileRef>()
-    for (const m of messages)
-      for (const f of [...(m.attachments ?? []), ...(m.files ?? [])]) if (isPicture(f.path)) byPath.set(f.path, f)
-    return [...byPath.values()].reverse()
-  }, [messages])
-  const taggedPaths = useMemo(() => new Set(tags.map((t) => t.path)), [tags])
+    for (const m of messages) {
+      for (const f of m.attachments ?? []) if (isPicture(f.path)) byPath.set(f.path, f)
+      for (const f of m.files ?? []) if (isPicture(f.path)) byPath.set(f.path, f)
+    }
+    const next = [...byPath.values()].reverse()
+    const prev = imagesRef.current
+    // the same list object while the pictures are the same, so the composer is not redrawn for every piece of text
+    if (next.length === prev.length && next.every((f, i) => f.path === prev[i]!.path && f.mtime === prev[i]!.mtime))
+      return prev
+    imagesRef.current = next
+    return next
+  })()
+  const taggedRef = useRef(new Set<string>())
+  const taggedPaths = (() => {
+    const prev = taggedRef.current
+    if (tags.length === prev.size && tags.every((t) => prev.has(t.path))) return prev
+    taggedRef.current = new Set(tags.map((t) => t.path))
+    return taggedRef.current
+  })()
 
   const stop = useCallback(() => {
     const id = activeRef.current
@@ -316,9 +382,10 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   }, [])
 
   const upload = useCallback(
-    async (file: File): Promise<FileRef> => {
-      const id = await ensureConversation()
-      return (await api.upload(id, file)).file
+    // "into" keeps a batch of files in the chat the first one went to, even if the person has moved on since
+    async (file: File, into?: string): Promise<{ file: FileRef; id: string }> => {
+      const id = into ?? (await ensureConversation())
+      return { file: (await api.upload(id, file)).file, id }
     },
     [ensureConversation],
   )
@@ -353,12 +420,27 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     setShownFor(activeId)
     if (adopted.current !== activeId) {
       setMessages([])
+      setPreview(null)
       // so the new chat opens on its loading state, not a flash of the empty start screen
       if (activeId) setLoading(true)
     }
   }
 
   const closeSidebar = useCallback(() => setSidebarOpen(false), [])
+  const pick = useCallback((text: string) => void send(text, []), [send])
+
+  // a file dropped beside the composer would otherwise make the browser leave the app and open the file
+  useEffect(() => {
+    const block = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
+    }
+    window.addEventListener('dragover', block)
+    window.addEventListener('drop', block)
+    return () => {
+      window.removeEventListener('dragover', block)
+      window.removeEventListener('drop', block)
+    }
+  }, [])
 
   const title = conversations.find((c) => c.id === activeId)?.title ?? 'New chat'
   const modelHasTools = config?.models.find((m) => m.id === model)?.tools ?? true
@@ -403,7 +485,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         {empty ? (
           <EmptyState
             mode={!modelHasTools ? 'text' : tools.includes('genoffice') ? 'documents' : tools.includes('media') ? 'video' : tools.includes('images') ? 'images' : tools.includes('web') ? 'web' : 'text'}
-            onPick={(text) => void send(text, [])}
+            onPick={pick}
           />
         ) : (
           <MessageList

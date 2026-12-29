@@ -221,20 +221,26 @@ async function connect(server: ToolServer, conversationId: string): Promise<Conn
   const hidden = new Set(server.hidden ?? [])
   const names = new Map<string, string>()
   const tools: ToolDef[] = []
-  let cursor: string | undefined
-  do {
-    const page = await client.listTools(cursor ? { cursor } : undefined)
-    for (const t of page.tools) {
-      if (hidden.has(t.name)) continue
-      const exposed = server.prefix === false ? t.name : `${server.id}__${t.name}`
-      names.set(exposed, t.name)
-      tools.push({
-        type: 'function',
-        function: { name: exposed, description: t.description ?? '', parameters: t.inputSchema },
-      })
-    }
-    cursor = page.nextCursor
-  } while (cursor)
+  try {
+    let cursor: string | undefined
+    do {
+      const page = await client.listTools(cursor ? { cursor } : undefined)
+      for (const t of page.tools) {
+        if (hidden.has(t.name)) continue
+        const exposed = server.prefix === false ? t.name : `${server.id}__${t.name}`
+        names.set(exposed, t.name)
+        tools.push({
+          type: 'function',
+          function: { name: exposed, description: t.description ?? '', parameters: t.inputSchema },
+        })
+      }
+      cursor = page.nextCursor
+    } while (cursor)
+  } catch (err) {
+    // the process started but cannot be used: without this it would keep running, one more for every retry
+    await client.close().catch(() => undefined)
+    throw err
+  }
   return {
     server,
     client,
@@ -251,11 +257,19 @@ function getConn(server: ToolServer, conversationId: string): Promise<Conn> {
   const key = keyOf(server, conversationId)
   let pending = conns.get(key)
   if (!pending) {
-    pending = connect(server, conversationId)
-    conns.set(key, pending)
-    pending.catch(() => {
-      if (conns.get(key) === pending) conns.delete(key)
-    })
+    const mine = (pending = connect(server, conversationId))
+    conns.set(key, mine)
+    mine.then(
+      (c) => {
+        // a tool process that exits is forgotten, so the next turn starts a new one instead of failing forever
+        c.client.onclose = () => {
+          if (conns.get(key) === mine) conns.delete(key)
+        }
+      },
+      () => {
+        if (conns.get(key) === mine) conns.delete(key)
+      },
+    )
     void evict(key)
   }
   return pending
@@ -279,7 +293,17 @@ export interface Toolset {
 /** Connects the servers enabled for this turn. No enabled server gives an empty toolset: plain text chat. */
 export async function getToolset(conversationId: string, enabled: string[]): Promise<Toolset> {
   const wanted = SERVERS.filter((s) => enabled.includes(s.id))
-  const settled = await Promise.allSettled(wanted.map((s) => getConn(s, conversationId)))
+  // each process is held from the moment it is ready: while a slower one is still starting, an unheld one
+  // could be closed as idle by another chat and this turn would be left with a dead connection
+  const settled = await Promise.allSettled(
+    wanted.map((s) =>
+      getConn(s, conversationId).then((c) => {
+        c.held++
+        c.lastUsed = Date.now()
+        return c
+      }),
+    ),
+  )
   const live: Conn[] = []
   const unavailable: Toolset['unavailable'] = []
   settled.forEach((r, i) => {
@@ -290,8 +314,6 @@ export async function getToolset(conversationId: string, enabled: string[]): Pro
   // held for the whole turn: a process that is idle between two model rounds is still in use
   let released = false
   for (const c of live) {
-    c.held++
-    c.lastUsed = Date.now()
     for (const name of c.names.keys()) if (!owner.has(name)) owner.set(name, c)
   }
   return {

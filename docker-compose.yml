@@ -1,0 +1,40 @@
+# HeyOffice with Postgres. Copy .env.example to .env, fill it in, then: docker compose up -d --build
+services:
+  app:
+    build: .
+    # GenOffice (the Documents tool) is x86_64 only
+    platform: linux/amd64
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://heyoffice:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/heyoffice
+    ports:
+      - "127.0.0.1:8811:8811" # put a reverse proxy with https in front; see README "Deploy"
+    volumes:
+      - files:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    # a turn in progress is handed over on stop; give it time to save
+    stop_grace_period: 15s
+    # GenOffice's renderer is Chromium, which needs more shared memory than Docker's 64 MB default
+    shm_size: 1gb
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: heyoffice
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: heyoffice
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U heyoffice"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  files:
+  db:

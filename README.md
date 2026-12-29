@@ -228,6 +228,62 @@ wait. A turn cut off more than twice is not tried again, in case it is what
 brings the server down. With several servers and no object storage, files made
 before the cut exist only on the dead server's disk, so use object storage too.
 
+## Deploy
+
+The server is one Node process that serves the web app and the API. What it
+needs around it:
+
+1. **Settings.** Copy `.env.example` to `.env` and fill in the gateway key and
+   `HEYOFFICE_PUBLIC_URL` (the https address people will open). That address
+   turns on secure cookies, HSTS, and is the only host the server answers to.
+2. **A reverse proxy with https** in front (Caddy, nginx, a load balancer),
+   with `HEYOFFICE_TRUST_PROXY=1` so the sign-in limit sees each visitor's own
+   address. Replies stream for minutes and uploads go up to 50 MB, so the proxy
+   must not buffer responses, must allow 50 MB bodies and should keep idle
+   connections for at least 5 minutes. With Caddy the whole config is:
+
+   ```
+   office.example.com {
+     reverse_proxy 127.0.0.1:8811
+   }
+   ```
+
+   For nginx: `proxy_buffering off; client_max_body_size 50m; proxy_read_timeout 600s;`.
+3. **Storage that survives restarts.** One server: the `/data` volume is
+   enough. More than one: `DATABASE_URL` and the `HEYOFFICE_S3_*` settings
+   (see Storage above), so every server sees the same chats and files.
+
+**Docker:**
+
+```
+cp .env.example .env        # fill it in
+docker compose up -d --build
+```
+
+This starts the app on `127.0.0.1:8811` with its own Postgres. The image has
+ffmpeg for video and, when built for `linux/amd64`, GenOffice for documents
+(GenOffice has no ARM Linux build; on other platforms the Documents tool is
+reported as unavailable and everything else works). The container runs as a
+non-root user, and stops cleanly: turns in progress are handed over and
+continue after the restart.
+
+**Without Docker:** Node 22+, ffmpeg, and GenOffice installed (on a Linux
+server it needs a virtual display: run under `xvfb-run`, and set
+`GENOFFICE_CLI=/opt/GenOffice/resources/cli/genoffice`). Then
+`npm ci && npm run build && npm start`.
+
+**Health checks:** `GET /healthz` answers when the process is up; `GET /readyz`
+answers 200 only when it can also reach its database and is not shutting down.
+Point the load balancer at `/readyz`.
+
+At start the server prints `[setup]` lines for settings that are fine on a
+laptop but wrong for a public server (no public address, no https, GenOffice
+missing, state in a folder).
+
+Not yet built for more than one server: Google sign-in keeps its in-progress
+state in the memory of the server that started it, so with several servers
+behind a load balancer use sticky sessions, or sign in by password.
+
 ## Limits
 
 - Models the gateway does not report tool calling for are offered for text chat

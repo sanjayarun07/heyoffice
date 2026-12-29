@@ -1,4 +1,4 @@
-import { GATEWAY_URL, gatewayKey } from './config'
+import { GATEWAY_IDLE_MS, GATEWAY_URL, gatewayKey } from './config'
 import type { ToolDef } from './mcp'
 import type { LlmMessage, LlmToolCall } from './types'
 
@@ -14,15 +14,15 @@ const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504, 529])
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(t)
-        reject(signal.reason)
-      },
-      { once: true },
-    )
+    const onAbort = (): void => {
+      clearTimeout(t)
+      reject(signal.reason)
+    }
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -40,6 +40,8 @@ export async function streamCompletion(opts: {
   onText: (delta: string) => void
   /** fired once per tool call, as soon as the model names the tool and before its arguments are written */
   onToolCall?: (index: number, name: string) => void
+  /** how long the gateway may stay silent; the default is GATEWAY_IDLE_MS */
+  idleMs?: number
 }): Promise<Completion> {
   const key = gatewayKey()
   if (!key)
@@ -53,17 +55,38 @@ export async function streamCompletion(opts: {
     ...(opts.tools.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
   })
 
+  // Stops the request when the gateway goes quiet: re-armed for every piece that arrives.
+  const stall = new AbortController()
+  const signal = AbortSignal.any([opts.signal, stall.signal])
+  let watchdog: NodeJS.Timeout | undefined
+  const alive = (): void => {
+    clearTimeout(watchdog)
+    watchdog = setTimeout(() => stall.abort(), opts.idleMs ?? GATEWAY_IDLE_MS)
+  }
+  const stalled = (): GatewayError =>
+    new GatewayError(`The gateway sent nothing for ${Math.round((opts.idleMs ?? GATEWAY_IDLE_MS) / 1000)} seconds, so the request was given up on.`)
+  try {
+    return await request()
+  } catch (err) {
+    if (stall.signal.aborted && !opts.signal.aborted) throw stalled()
+    throw err
+  } finally {
+    clearTimeout(watchdog)
+  }
+
+  async function request(): Promise<Completion> {
   let res: Response | undefined
   for (let attempt = 0; ; attempt++) {
+    alive()
     try {
       res = await fetch(`${GATEWAY_URL}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         body,
-        signal: opts.signal,
+        signal,
       })
     } catch (err) {
-      if (opts.signal.aborted) throw err
+      if (signal.aborted) throw err
       if (attempt >= 2) throw new GatewayError(`Could not reach the gateway: ${(err as Error).message}`)
       await sleep(1000 * 2 ** attempt, opts.signal)
       continue
@@ -118,7 +141,11 @@ export async function streamCompletion(opts: {
       opts.onText(delta.content)
     }
     for (const tc of delta.tool_calls ?? []) {
-      const i = tc.index ?? calls.length - 1
+      // Fragments of one call share an index; a provider that leaves the index out, or gives every call the
+      // same one, still starts each new call with its id.
+      let i = tc.index ?? (tc.id ? calls.length : calls.length - 1)
+      if (tc.id && calls[i]?.id && calls[i]!.id !== tc.id) i = calls.length
+      if (i < 0) i = 0
       const slot = (calls[i] ??= { id: '', name: '', args: '' })
       if (tc.id) slot.id = tc.id
       if (tc.function?.name) {
@@ -131,6 +158,7 @@ export async function streamCompletion(opts: {
   }
 
   for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+    alive()
     pending += decoder.decode(part, { stream: true })
     let nl: number
     while ((nl = pending.indexOf('\n')) >= 0) {
@@ -156,5 +184,6 @@ export async function streamCompletion(opts: {
           ]
         : [],
     ),
+  }
   }
 }

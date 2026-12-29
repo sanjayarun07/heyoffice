@@ -1,14 +1,17 @@
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { link, mkdir, rm, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { basename, extname, join, normalize, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import {
   HOST,
   MAX_UPLOAD_BYTES,
+  GENOFFICE_CLI,
   PORT,
   PROJECT_ROOT,
   gatewayKey,
+  setting,
 } from './config'
 import {
   PUBLIC_URL,
@@ -86,7 +89,15 @@ function originOf(req: IncomingMessage): string {
   return PUBLIC_URL ?? `http://${req.headers.host}`
 }
 
+/** set when a reverse proxy (nginx, Caddy, a load balancer) sits in front and adds X-Forwarded-For */
+const TRUST_PROXY = /^(1|true|yes)$/i.test(setting('HEYOFFICE_TRUST_PROXY') ?? '')
+
 function clientIp(req: IncomingMessage): string {
+  if (TRUST_PROXY) {
+    // the last entry is the one our own proxy added; earlier ones are whatever the client sent
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',').pop()?.trim()
+    if (forwarded) return forwarded
+  }
   return req.socket.remoteAddress ?? 'unknown'
 }
 
@@ -136,12 +147,19 @@ function validTools(tools: unknown): string[] | undefined {
   return SERVERS.map((s) => s.id).filter((id) => tools.includes(id))
 }
 
-async function freeName(dir: string, name: string): Promise<string> {
+/** Gives the finished upload its name, or the next free one (name-1.ext, name-2.ext); returns the name used. */
+async function placeUnder(dir: string, tmp: string, name: string): Promise<string> {
   const ext = extname(name)
   const stem = name.slice(0, name.length - ext.length)
   for (let i = 0; i < 1000; i++) {
     const candidate = i === 0 ? name : `${stem}-${i}${ext}`
-    if (!existsSync(join(dir, candidate))) return candidate
+    try {
+      await link(tmp, join(dir, candidate))
+      await rm(tmp, { force: true })
+      return candidate
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+    }
   }
   throw new HttpError(409, 'Too many files with this name')
 }
@@ -172,12 +190,13 @@ function ignoreClosed(err: NodeJS.ErrnoException): void {
 async function sendFile(
   res: ServerResponse,
   path: string,
-  opts: { download?: string; cache?: string; range?: string } = {},
+  opts: { download?: string; cache?: string; range?: string; gzipOf?: string } = {},
 ): Promise<void> {
   const info = await stat(path).catch(() => undefined)
   if (!info?.isFile()) throw new HttpError(404, 'File not found')
   const headers: Record<string, string | number> = {
-    'Content-Type': MIME[extOf(path)] ?? 'application/octet-stream',
+    'Content-Type': MIME[extOf(opts.gzipOf ?? path)] ?? 'application/octet-stream',
+    ...(opts.gzipOf ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}),
     'Content-Length': info.size,
     'Cache-Control': opts.cache ?? 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -289,17 +308,19 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   const id = parts[2]!
   const action = parts[3]
   // one check for every route below: files, previews, stop and open included
-  await owned(id)
+  const conv = await owned(id)
 
   if (!action) {
     if (method === 'GET') {
-      const conv = await owned(id)
       const files = [...(await scanFiles(id))].map(([path, s]) => ({ path, ...s }))
       return send(res, 200, { conversation: publicView(conv), running: isRunning(id) || runningElsewhere(id) || !!conv.turn, files })
     }
     if (method === 'PATCH') {
       const body = await readJson<{ title?: string; model?: string; tools?: string[] }>(req)
-      const conv = await owned(id)
+      // A turn running on another server saves the whole conversation as it goes: a change written from here
+      // would be undone by its next save, or would write over its finished reply.
+      if (runningElsewhere(id) || (!isRunning(id) && conv.turn))
+        throw new HttpError(409, 'This conversation is still working on the last message')
       if (typeof body.title === 'string' && body.title.trim())
         conv.title = body.title.trim().slice(0, 120)
       const model = await validModel(body.model)
@@ -310,8 +331,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       return send(res, 200, { ok: true })
     }
     if (method === 'DELETE') {
-      await owned(id)
-      await stopRun(id)
+      await stopRun(id, true)
       await closeConversation(id)
       await removeRemoteFiles(id).catch((err: Error) => console.error(`[files ${id}] remote delete failed: ${err.message}`))
       await deleteConversation(id)
@@ -331,7 +351,6 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     if (!text) throw new HttpError(400, 'Message is empty')
     if (text.length > 200_000) throw new HttpError(413, 'Message is too long')
-    const conv = await owned(id)
     if (isRunning(id) || conv.turn) throw new HttpError(409, 'This conversation is still working on the last message')
     const model = await validModel(body.model)
     if (model) conv.model = model
@@ -352,24 +371,29 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     return send(res, 202, {
       userMessage: started.userMessage,
       assistant: started.assistant,
-      title: conv.title,
+      title: started.title,
     })
   }
 
   if (action === 'events' && method === 'GET') {
-    await owned(id)
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
+    let ping: NodeJS.Timeout | undefined
     const write = (event: unknown): void => {
-      res.write(`data: ${JSON.stringify(event)}\n\n`)
+      if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`)
     }
+    // a browser that went away mid-write must not take the server down
+    res.on('error', () => undefined)
     const unsubscribe = subscribe(id, (event) => {
       write(event)
-      if (event.type === 'done') res.end()
+      if (event.type === 'done') {
+        clearInterval(ping)
+        res.end()
+      }
     })
     if (!unsubscribe) {
       // the turn finished before this tab attached: tell it to reload the stored result
@@ -377,7 +401,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       res.end()
       return
     }
-    const ping = setInterval(() => res.write(': ping\n\n'), 20_000)
+    ping = setInterval(() => {
+      if (!res.writableEnded) res.write(': ping\n\n')
+    }, 20_000)
     req.on('close', () => {
       clearInterval(ping)
       unsubscribe()
@@ -390,13 +416,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (action === 'upload' && method === 'POST') {
-    await owned(id)
     const declared = Number(req.headers['content-length'] ?? 0)
     if (declared > MAX_UPLOAD_BYTES) throw new HttpError(413, 'File is larger than 50 MB')
     const dir = filesDir(id)
     await mkdir(dir, { recursive: true })
-    const name = await freeName(dir, safeUploadName(url.searchParams.get('name') ?? 'upload'))
-    const tmp = join(dir, `.upload-${process.pid}-${Date.now()}`)
+    const wanted = safeUploadName(url.searchParams.get('name') ?? 'upload')
+    const tmp = join(dir, `.upload-${randomUUID()}`)
+    let name = wanted
     let size = 0
     try {
       await pipeline(
@@ -410,7 +436,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         },
         createWriteStream(tmp),
       )
-      await rename(tmp, join(dir, name))
+      // link() refuses a name that is taken, so two uploads of the same name at once each get their own
+      name = await placeUnder(dir, tmp, wanted)
     } catch (err) {
       await rm(tmp, { force: true })
       throw err
@@ -465,7 +492,7 @@ function publicView(conv: Awaited<ReturnType<typeof getOwned>>): unknown {
 
 const DIST = join(PROJECT_ROOT, 'dist')
 
-async function handleStatic(res: ServerResponse, url: URL): Promise<void> {
+async function handleStatic(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   let decoded: string
   try {
     decoded = decodeURIComponent(url.pathname)
@@ -478,12 +505,49 @@ async function handleStatic(res: ServerResponse, url: URL): Promise<void> {
     path = join(DIST, 'index.html')
   if (!existsSync(path)) throw new HttpError(404, 'The web app is not built. Run `npm run dev`, or `npm run build` first.')
   const hashed = path.includes(`${sep}assets${sep}`)
-  await sendFile(res, path, { cache: hashed ? 'public, max-age=31536000, immutable' : 'no-cache' })
+  const cache = hashed ? 'public, max-age=31536000, immutable' : 'no-cache'
+  if (path.endsWith('.html')) res.setHeader('Content-Security-Policy', APP_CSP)
+  // the build leaves a .gz beside each script and style sheet: about a third of the bytes
+  if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && existsSync(`${path}.gz`))
+    return sendFile(res, `${path}.gz`, { cache, gzipOf: path })
+  await sendFile(res, path, { cache })
 }
+
+/** The web app loads only its own scripts, styles and media, and cannot be put in a frame on another site. */
+const APP_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ')
+
+let shuttingDown = false
 
 const server = createServer((req, res) => {
   void (async () => {
     try {
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('X-Frame-Options', 'DENY')
+      res.setHeader('Referrer-Policy', 'same-origin')
+      if (PUBLIC_URL?.startsWith('https://')) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
+      // Health checks come from a load balancer or container runtime by address, so they are answered before
+      // the host check. /healthz: the process is up. /readyz: it can also reach its database and is not leaving.
+      const path = (req.url ?? '/').split('?')[0]
+      if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true })
+      if (req.method === 'GET' && path === '/readyz') {
+        if (shuttingDown) return send(res, 503, { ok: false, reason: 'shutting down' })
+        try {
+          await backend.userCount()
+          return send(res, 200, { ok: true, state: backend.kind })
+        } catch {
+          return send(res, 503, { ok: false, reason: 'database unreachable' })
+        }
+      }
       // this server reads and writes files for whoever reaches it, so it answers only to this machine's own pages
       if (!hostAllowed(req.headers.host ?? '')) throw new HttpError(403, 'Forbidden host')
       const origin = req.headers.origin
@@ -491,7 +555,7 @@ const server = createServer((req, res) => {
         throw new HttpError(403, 'Forbidden origin')
       const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
       if (url.pathname.startsWith('/api/')) await handleApi(req, res, url)
-      else if (req.method === 'GET') await handleStatic(res, url)
+      else if (req.method === 'GET') await handleStatic(req, res, url)
       else throw new HttpError(405, 'Method not allowed')
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500
@@ -512,15 +576,44 @@ server.listen(PORT, HOST, () => {
   console.log(`heyoffice server on http://${HOST}:${PORT} (state: ${backend.kind === 'postgres' ? 'Postgres' : 'data folder'})`)
   startRecovery()
   if (!gatewayKey()) console.warn('No gateway key found: chats will fail until HEYCHAT_GATEWAY_KEY is set.')
+  for (const line of deploymentWarnings()) console.warn(`[setup] ${line}`)
 })
 
-async function shutdown(): Promise<void> {
+/** Things that work on a laptop but are wrong for a server other people reach. Printed at start, never fatal. */
+function deploymentWarnings(): string[] {
+  const out: string[] = []
+  const open = HOST !== '127.0.0.1' && HOST !== 'localhost' && HOST !== '::1'
+  if (open && !PUBLIC_URL)
+    out.push('HEYOFFICE_HOST lets other machines in but HEYOFFICE_PUBLIC_URL is not set: only localhost addresses are answered, and sign-in cookies are not marked secure.')
+  if (PUBLIC_URL && !PUBLIC_URL.startsWith('https://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(PUBLIC_URL))
+    out.push('HEYOFFICE_PUBLIC_URL is not https: sign-in cookies and passwords travel unprotected.')
+  if (PUBLIC_URL && !TRUST_PROXY)
+    out.push('HEYOFFICE_TRUST_PROXY is not set: behind a reverse proxy every visitor counts as one address for the sign-in limit.')
+  if (!existsSync(GENOFFICE_CLI))
+    out.push(`GenOffice was not found at ${GENOFFICE_CLI}: the Documents tool will be unavailable. Set GENOFFICE_CLI.`)
+  if (open && backend.kind === 'files')
+    out.push('State is in the data folder: keep it on a disk that survives restarts, and run one server only. Set DATABASE_URL for more than one.')
+  return out
+}
+
+async function shutdown(code = 0): Promise<void> {
+  if (shuttingDown) return
+  shuttingDown = true
+  // whatever hangs below, the process is gone within ten seconds: an orchestrator would kill it anyway
+  setTimeout(() => process.exit(code || 1), 10_000).unref()
   server.close()
   // turns in progress are left for the next start, or another server, to continue
   await handOver()
   await closeAll()
   await backend.close().catch(() => undefined)
-  process.exit(0)
+  process.exit(code)
 }
 process.on('SIGINT', () => void shutdown())
 process.on('SIGTERM', () => void shutdown())
+// a promise nobody waited for that failed: logged, and the server carries on
+process.on('unhandledRejection', (reason) => console.error('[unhandled rejection]', reason))
+// a bug that escaped every handler: the state of the process is unknown, so hand the turns over and restart cleanly
+process.on('uncaughtException', (err) => {
+  console.error('[uncaught exception]', err)
+  void shutdown(1)
+})

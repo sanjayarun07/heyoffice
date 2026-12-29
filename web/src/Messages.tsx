@@ -315,11 +315,19 @@ export function MessageList({
     if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [messages])
 
+  // a picture or video that finishes loading makes the page taller after the messages were drawn
+  const follow = () => {
+    const el = scroller.current
+    if (el && stick.current) el.scrollTop = el.scrollHeight
+  }
+
   const lastId = messages[messages.length - 1]?.id
   return (
     <div
       className="scroller"
       ref={scroller}
+      onLoadCapture={follow}
+      onLoadedMetadataCapture={follow}
       onScroll={(e) => {
         const el = e.currentTarget
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80

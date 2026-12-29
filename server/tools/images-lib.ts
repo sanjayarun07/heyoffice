@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const IMAGE_DIR = 'images'
@@ -102,8 +102,14 @@ export async function saveImage(root: string, stem: string, image: ImageData): P
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
       throw err
     }
-    await writeFile(tmp, image.bytes)
-    await rename(tmp, target)
+    try {
+      await writeFile(tmp, image.bytes)
+      await rename(tmp, target)
+    } catch (err) {
+      // no empty file left behind under the claimed name
+      await Promise.all([rm(tmp, { force: true }), rm(target, { force: true })])
+      throw err
+    }
     return `${IMAGE_DIR}/${name}`
   }
   throw new Error('Too many images with that name; give a different file_name')

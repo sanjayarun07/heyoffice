@@ -60,7 +60,8 @@ export interface Backend {
 
   /** Marks this process as the one running a turn in the conversation; false when another live process holds it. */
   claimRun(id: string, owner: string): Promise<boolean>
-  beatRun(id: string, owner: string): Promise<void>
+  /** false when this owner no longer holds the conversation: another server took the turn over */
+  beatRun(id: string, owner: string): Promise<boolean>
   releaseRun(id: string, owner: string): Promise<void>
   /** Conversations whose turn was cut off and is waiting to be resumed. */
   stalledRuns(): Promise<string[]>
@@ -127,15 +128,19 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
   const saveSessions = (): Promise<void> =>
     persist(sessionsFile, JSON.stringify(Object.fromEntries(sessions ?? [])), dataDir, 0o600)
 
-  async function loadIndex(): Promise<Map<string, ConversationSummary>> {
-    if (index) return index
-    const map = new Map<string, ConversationSummary>()
-    await mkdir(conversationsDir, { recursive: true })
-    const names = await readdir(conversationsDir)
-    await Promise.all(
-      names
-        .filter((n) => ID_RE.test(n))
-        .map(async (id) => {
+  let indexLoading: Promise<Map<string, ConversationSummary>> | undefined
+  /** One scan, shared by everyone who asks while it runs: a second scan would replace the list and lose a chat made in between. */
+  function loadIndex(): Promise<Map<string, ConversationSummary>> {
+    if (index) return Promise.resolve(index)
+    indexLoading ??= (async () => {
+      const map = new Map<string, ConversationSummary>()
+      await mkdir(conversationsDir, { recursive: true })
+      const ids = (await readdir(conversationsDir)).filter((n) => ID_RE.test(n))
+      let next = 0
+      // a few at a time: each chat's whole history is read to get its title, and all at once is a memory spike
+      const worker = async (): Promise<void> => {
+        while (next < ids.length) {
+          const id = ids[next++]!
           try {
             const c = JSON.parse(await readFile(join(conversationsDir, id, 'conversation.json'), 'utf8')) as Conversation
             map.set(id, { id, userId: c.userId, title: c.title, updatedAt: c.updatedAt })
@@ -143,10 +148,15 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
           } catch {
             // a folder without a readable conversation is skipped, not fatal
           }
-        }),
-    )
-    index = map
-    return map
+        }
+      }
+      await Promise.all(Array.from({ length: 8 }, worker))
+      index = map
+      return map
+    })().finally(() => {
+      indexLoading = undefined
+    })
+    return indexLoading
   }
 
   return {
@@ -222,7 +232,7 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
 
     // one process owns the data folder, and it already knows what it is running
     claimRun: async () => true,
-    beatRun: async () => undefined,
+    beatRun: async () => true,
     releaseRun: async () => undefined,
     // only what the previous process left behind, reported once
     stalledRuns: async () => {
@@ -422,9 +432,9 @@ export async function postgresBackend(url: string): Promise<Backend> {
           [id, owner, Date.now(), Date.now() - RUN_STALE_MS],
         )
       ).rowCount === 1,
-    beatRun: async (id, owner) => {
-      await q('update ho_conversations set run_beat = $3 where id = $1 and run_owner = $2', [id, owner, Date.now()])
-    },
+    beatRun: async (id, owner) =>
+      (await q('update ho_conversations set run_beat = $3 where id = $1 and run_owner = $2', [id, owner, Date.now()]))
+        .rowCount === 1,
     releaseRun: async (id, owner) => {
       await q('update ho_conversations set run_owner = null, run_beat = null where id = $1 and run_owner = $2', [id, owner])
     },

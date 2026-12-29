@@ -1,4 +1,4 @@
-import { MAX_TOOL_TEXT } from './config'
+import { MAX_HISTORY_CHARS, MAX_TOOL_TEXT } from './config'
 import { streamCompletion, type Completion } from './gateway'
 import type { ToolDef, ToolImage } from './mcp'
 import type { LlmMessage } from './types'
@@ -7,6 +7,7 @@ import type { LlmMessage } from './types'
 export const MAX_IMAGES_PER_ROUND = 8
 /** larger pictures are not passed on (base64 characters) */
 export const MAX_IMAGE_BASE64 = 2_000_000
+export const EMPTY_REPLY = '[The model returned an empty reply.]'
 export const IMAGE_PLACEHOLDER = '[Rendered images were shown here earlier in the conversation.]'
 
 export interface ToolResult {
@@ -26,6 +27,8 @@ export interface CallInfo {
 }
 
 export interface LoopOptions {
+  /** most characters of history sent in one request; the default is MAX_HISTORY_CHARS */
+  historyBudget?: number
   model: string
   system: LlmMessage
   /** the conversation so far; the loop appends to it, so the caller can store it at any point */
@@ -75,6 +78,38 @@ function dropOldImages(messages: LlmMessage[]): void {
   }
 }
 
+export const DROPPED_RESULT = '[This tool result was removed by the chat harness to keep the conversation within the model\'s limit. Run the tool again if its content is needed.]'
+
+function sizeOf(m: LlmMessage): number {
+  let n = 0
+  if (typeof m.content === 'string') n += m.content.length
+  // a picture costs the model a fixed amount, not its size in base64
+  else if (Array.isArray(m.content)) for (const p of m.content) n += p.type === 'text' ? p.text.length : 6_000
+  if ('tool_calls' in m && m.tool_calls) for (const c of m.tool_calls) n += c.function.arguments.length + c.function.name.length
+  return n
+}
+
+/**
+ * Keeps the conversation under the budget by replacing the oldest tool results with a short note. Calls and
+ * results stay paired, and the newest results are left alone since the model is still working from them.
+ * It cuts down to three quarters of the budget, so it happens once in a while, not on every round.
+ */
+export function fitHistory(messages: LlmMessage[], budget = MAX_HISTORY_CHARS, keepLast = 6): number {
+  let total = 0
+  for (const m of messages) total += sizeOf(m)
+  if (total <= budget) return 0
+  let dropped = 0
+  const stopAt = Math.max(0, messages.length - keepLast)
+  for (let i = 0; i < stopAt && total > budget * 0.75; i++) {
+    const m = messages[i]!
+    if (m.role !== 'tool' || typeof m.content !== 'string' || m.content.length <= DROPPED_RESULT.length) continue
+    total -= m.content.length - DROPPED_RESULT.length
+    m.content = DROPPED_RESULT
+    dropped++
+  }
+  return dropped
+}
+
 /**
  * The agent loop shared by the lead agent and its workers: model round, tool
  * calls, model round, until the model answers without asking for a tool.
@@ -92,6 +127,7 @@ export async function runLoop(opts: LoopOptions): Promise<LoopEnd> {
   for (let round = 0; round < opts.maxRounds; round++) {
     let roundText = ''
     let completion: Completion
+    fitHistory(messages, opts.historyBudget)
     try {
       completion = await complete({
         model: opts.model,
@@ -114,7 +150,8 @@ export async function runLoop(opts: LoopOptions): Promise<LoopEnd> {
     const toolCalls = completion.toolCalls.map(({ index: _index, ...call }) => call)
     messages.push({
       role: 'assistant',
-      content: completion.text || null,
+      // a reply with neither text nor a tool call still needs content: providers refuse an empty stored message on every later request
+      content: completion.text || (toolCalls.length ? null : EMPTY_REPLY),
       ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
     })
     if (!toolCalls.length)

@@ -22,6 +22,11 @@ interface Run {
   abort: AbortController
   listeners: Set<(event: StreamEvent) => void>
   beat?: NodeJS.Timeout
+  /** another server took this turn over: it stops here and saves nothing more */
+  lost?: boolean
+  /** settles when the turn has fully ended here, its last save and file sync included */
+  finished: Promise<void>
+  finish: () => void
 }
 
 const runs = new Map<string, Run>()
@@ -44,7 +49,17 @@ export function isRunning(conversationId: string): boolean {
 async function claim(id: string): Promise<Run> {
   if (runs.has(id)) throw new HttpError(409, STILL_WORKING)
   // held before anything is awaited, so a second message arriving meanwhile is refused
-  const run: Run = { assistant: { id: randomUUID(), role: 'assistant', text: '' }, abort: new AbortController(), listeners: new Set() }
+  let finish = (): void => undefined
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const run: Run = {
+    assistant: { id: randomUUID(), role: 'assistant', text: '' },
+    abort: new AbortController(),
+    listeners: new Set(),
+    finished,
+    finish,
+  }
   runs.set(id, run)
   const store = await db()
   let claimed = false
@@ -52,19 +67,41 @@ async function claim(id: string): Promise<Run> {
     // with a shared database, another server process may be running a turn in this conversation
     claimed = await store.claimRun(id, PROCESS_ID)
   } finally {
-    if (!claimed) runs.delete(id)
+    if (!claimed) {
+      runs.delete(id)
+      run.finish()
+    }
   }
   if (!claimed) throw new HttpError(409, STILL_WORKING)
-  run.beat = setInterval(() => void store.beatRun(id, PROCESS_ID).catch(() => undefined), BEAT_MS)
+  let missed = 0
+  const lose = (why: string): void => {
+    if (run.lost) return
+    run.lost = true
+    console.warn(`[run ${id}] ${why}: stopping this copy of the turn`)
+    run.abort.abort(new Error('The turn moved to another server'))
+  }
+  run.beat = setInterval(() => {
+    store.beatRun(id, PROCESS_ID).then(
+      (held) => {
+        missed = 0
+        if (!held) lose('another server took the turn over')
+      },
+      () => {
+        // the database cannot be reached: after this many missed beats another server may already have taken over
+        if (++missed >= 3) lose('lost touch with the database')
+      },
+    )
+  }, BEAT_MS)
   run.beat.unref()
   return run
 }
 
 async function letGo(id: string, run: Run): Promise<void> {
   clearInterval(run.beat)
-  await (await db()).releaseRun(id, PROCESS_ID).catch((err) => console.error(`[run ${id}] release failed`, err))
+  if (!run.lost) await (await db()).releaseRun(id, PROCESS_ID).catch((err) => console.error(`[run ${id}] release failed`, err))
   runs.delete(id)
   unpin(id)
+  run.finish()
 }
 
 /** Runs the turn to its end and stores the outcome. Never throws. */
@@ -107,35 +144,60 @@ function drive(
     }
     // The process is shutting down: the turn is left marked as in progress, exactly as a crash would leave it,
     // so that it is continued after the restart or by another server.
-    if (leaving) return
-    // a step still marked running when the turn ends did not finish
-    for (const step of assistant.steps ?? []) if (step.status === 'running') step.status = 'error'
-    delete conv.turn
-    try {
-      await saveConversation(conv)
-    } catch (err) {
-      console.error(`[run ${conv.id}] save failed`, err)
+    if (leaving) {
+      run.finish()
+      return
     }
-    // what the turn made goes to object storage before the conversation is free for another server
-    await syncFiles(conv.id, { force: true, quiet: true })
-    // saved once more so other servers see that the chat changed after its files were stored
-    await saveConversation(conv).catch(() => undefined)
-    await letGo(conv.id, run)
-    if (assistant.error) emit({ type: 'error', message: assistant.error })
-    emit({ type: 'done', stopped })
-    run.listeners.clear()
+    if (run.lost) {
+      // Another server has the turn now and its saves are the real ones: nothing more is written from here.
+      // Tabs attached to this server are told to look again, and find the turn where it is running.
+      await letGo(conv.id, run)
+      emit({ type: 'done', stopped: false, idle: true } as StreamEvent)
+      run.listeners.clear()
+      return
+    }
+    try {
+      // a step still marked running when the turn ends did not finish
+      for (const step of assistant.steps ?? []) if (step.status === 'running') step.status = 'error'
+      delete conv.turn
+      await saveConversation(conv).catch((err) => console.error(`[run ${conv.id}] save failed`, err))
+      // what the turn made goes to object storage before the conversation is free for another server
+      await syncFiles(conv.id, { force: true, quiet: true })
+      // saved once more so other servers see that the chat changed after its files were stored
+      await saveConversation(conv).catch(() => undefined)
+    } catch (err) {
+      console.error(`[run ${conv.id}] could not finish cleanly`, err)
+    } finally {
+      // whatever went wrong above, the conversation is freed and the tabs are told: otherwise it stays "working" for good
+      await letGo(conv.id, run).catch((err) => console.error(`[run ${conv.id}] release failed`, err))
+      if (assistant.error) emit({ type: 'error', message: assistant.error })
+      emit({ type: 'done', stopped })
+      run.listeners.clear()
+    }
   })()
 }
 
 export async function startRun(
-  conv: Conversation,
+  asked: Conversation,
   text: string,
   attachments: FileRef[],
   tagged: FileRef[] = [],
-): Promise<{ userMessage: UiMessage; assistant: UiMessage }> {
+): Promise<{ userMessage: UiMessage; assistant: UiMessage; title: string }> {
   // a turn that was cut off and is waiting to be continued still owns the conversation
-  if (conv.turn) throw new HttpError(409, STILL_WORKING)
-  const run = await claim(conv.id)
+  if (asked.turn) throw new HttpError(409, STILL_WORKING)
+  const run = await claim(asked.id)
+  let conv: Conversation
+  try {
+    // Read again now that the conversation is ours: the copy the request came with may be a moment old, and
+    // adding to it would write over what another server saved in between.
+    conv = await getConversation(asked.id, true)
+    if (conv.turn) throw new HttpError(409, STILL_WORKING)
+    conv.model = asked.model
+    conv.tools = asked.tools
+  } catch (err) {
+    await letGo(asked.id, run)
+    throw err
+  }
   const userMessage: UiMessage = {
     id: randomUUID(),
     role: 'user',
@@ -151,7 +213,7 @@ export async function startRun(
   conv.turn = { startedAt: Date.now(), resumes: 0 }
   pin(conv)
   drive(conv, run, { text, attachments, tagged, resume: false })
-  return { userMessage, assistant: run.assistant }
+  return { userMessage, assistant: run.assistant, title: conv.title }
 }
 
 /**
@@ -202,10 +264,16 @@ export async function resumeRun(id: string): Promise<'resumed' | 'gave-up' | 'no
 }
 
 /** Stops the turn. For a turn that was cut off and is waiting to be continued, cancels the wait. */
-export async function stopRun(conversationId: string): Promise<boolean> {
+export async function stopRun(conversationId: string, wait = false): Promise<boolean> {
   const run = runs.get(conversationId)
   if (run) {
     run.abort.abort(new Error('Stopped by the user'))
+    if (wait) {
+      // deleting a chat: its turn must be completely over first, or its last save and file sync bring the chat back
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([run.finished, new Promise((resolve) => (timer = setTimeout(resolve, 20_000)))])
+      clearTimeout(timer)
+    }
     return true
   }
   const conv = await getConversation(conversationId, true).catch(() => undefined)

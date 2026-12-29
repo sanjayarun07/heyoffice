@@ -234,6 +234,9 @@ export async function signUp(
   return toPublic(user)
 }
 
+/** sign-in attempts whose password is being checked right now, per email and per address */
+const checking = new Map<string, number>()
+
 export async function signIn(
   res: ServerResponse,
   body: { email?: unknown; password?: unknown },
@@ -242,16 +245,29 @@ export async function signIn(
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : ''
   const password = typeof body.password === 'string' ? body.password.slice(0, MAX_PASSWORD) : ''
   const keys = [`e:${email}`, `i:${ip}`]
-  if ((await tooMany(keys[0]!, MAX_ATTEMPTS)) || (await tooMany(keys[1]!, MAX_ATTEMPTS_PER_IP)))
+  // attempts still being checked count too: otherwise a burst sent all at once passes before any failure is recorded
+  if (
+    (await tooMany(keys[0]!, MAX_ATTEMPTS - (checking.get(keys[0]!) ?? 0))) ||
+    (await tooMany(keys[1]!, MAX_ATTEMPTS_PER_IP - (checking.get(keys[1]!) ?? 0)))
+  )
     throw new HttpError(429, 'Too many attempts. Wait 15 minutes and try again.')
   const store = await db()
-  const user = await store.userByEmail(email)
-  // the same work and the same answer whether or not the account exists
-  const ok = await verifyPassword(password, user?.password ?? DUMMY)
-  if (!user?.password || !ok) {
-    await Promise.all(keys.map(recordFailure))
-    throw new HttpError(401, 'Email or password is incorrect')
+  for (const k of keys) checking.set(k, (checking.get(k) ?? 0) + 1)
+  let user: Awaited<ReturnType<typeof store.userByEmail>>
+  let ok = false
+  try {
+    user = await store.userByEmail(email)
+    // the same work and the same answer whether or not the account exists
+    ok = await verifyPassword(password, user?.password ?? DUMMY)
+    if (!user?.password || !ok) await Promise.all(keys.map(recordFailure))
+  } finally {
+    for (const k of keys) {
+      const n = (checking.get(k) ?? 1) - 1
+      if (n > 0) checking.set(k, n)
+      else checking.delete(k)
+    }
   }
+  if (!user?.password || !ok) throw new HttpError(401, 'Email or password is incorrect')
   await store.clearFailures(`e:${email}`)
   // an account from before the domain rule, or from a domain since removed, no longer gets in
   if (!domainAllowed(user.email)) throw new HttpError(403, domainMessage())

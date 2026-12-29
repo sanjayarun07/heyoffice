@@ -6,8 +6,8 @@
   "description": "HeyOffice: chat that makes and edits real Office files through GenOffice's MCP tools, on the HeyOpen gateway",
   "scripts": {
     "dev": "concurrently -k -n server,web -c blue,green \"tsx watch server/index.ts\" \"vite\"",
-    "build": "vite build",
-    "start": "NODE_ENV=production tsx server/index.ts",
+    "build": "vite build && node scripts/compress.mjs",
+    "start": "NODE_ENV=production node --import tsx server/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "migrate": "tsx server/migrate.ts"
@@ -20,6 +20,7 @@
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.1",
     "remark-gfm": "^4.0.0",
+    "tsx": "^4.19.2",
     "undici": "^7.30.5"
   },
   "devDependencies": {
@@ -29,9 +30,11 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
-    "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.3",
     "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

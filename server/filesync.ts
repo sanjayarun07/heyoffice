@@ -25,8 +25,8 @@ const SKIP_FILE = /\.(part|tmp)$|^\.DS_Store$|^\.upload-/
 const MAX_FILES = 5000
 const PARALLEL = 4
 
-async function walk(root: string): Promise<Map<string, { size: number; mtime: number }>> {
-  const out = new Map<string, { size: number; mtime: number }>()
+async function walk(root: string): Promise<Map<string, { size: number; mtime: number }> & { cut?: boolean }> {
+  const out: Map<string, { size: number; mtime: number }> & { cut?: boolean } = new Map()
   async function into(dir: string, rel: string): Promise<void> {
     let entries
     try {
@@ -35,7 +35,10 @@ async function walk(root: string): Promise<Map<string, { size: number; mtime: nu
       return
     }
     for (const e of entries) {
-      if (out.size >= MAX_FILES) return
+      if (out.size >= MAX_FILES) {
+        out.cut = true
+        return
+      }
       const path = rel ? `${rel}/${e.name}` : e.name
       if (e.isDirectory()) {
         if (!SKIP_DIRS.has(e.name)) await into(join(dir, e.name), path)
@@ -107,7 +110,11 @@ export async function reconcile(store: BlobStore, prefix: string, root: string, 
   }
   for (const [path] of remote) {
     if (local.has(path)) continue
-    if (manifest[path]) dropRemote.push(path) // was here, deleted here
+    // a folder too big to list in full says nothing about what was deleted: nothing is removed on its word
+    if (manifest[path]) {
+      if (!local.cut) dropRemote.push(path) // was here, deleted here
+      else next[path] = manifest[path]!
+    }
     else if (inside(root, path)) down.push(path) // made elsewhere
   }
 
@@ -177,6 +184,12 @@ export async function syncFiles(
   const moved = opts.stamp !== undefined && last?.stamp !== opts.stamp
   if (!opts.force && !moved && last && Date.now() - last.at < (opts.busyElsewhere ? FRESH_BUSY_MS : FRESH_MS)) return
   const prev = running.get(id) ?? Promise.resolve()
+  // A check is already on its way: a page that asks for twenty thumbnails at once waits for that one, instead
+  // of each request queueing a full check of its own behind it.
+  if (!opts.force && running.has(id)) {
+    await prev.catch(() => undefined)
+    return
+  }
   const mine = prev
     .catch(() => undefined)
     .then(async () => {

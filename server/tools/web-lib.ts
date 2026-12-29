@@ -101,21 +101,76 @@ function decodeEntities(text: string): string {
   })
 }
 
+const BLOCK_OPEN = /<(script|style|noscript|svg|template|head|nav|footer|form|iframe)\b/gi
+
+/**
+ * Removes comments and whole blocks that hold no reading text (scripts, navigation and the like).
+ * One pass with plain searches: the regular expressions this replaces went back over the rest of the page for
+ * every opener that had no closer, so a page built to do that could hold the process for minutes.
+ */
+function dropBlocks(html: string, open: RegExp | string, closeOf: (tag: string) => RegExp | string): string {
+  const out: string[] = []
+  const noCloser = new Set<string>()
+  let at = 0
+  for (;;) {
+    let start: number
+    let tag = ''
+    if (typeof open === 'string') start = html.indexOf(open, at)
+    else {
+      open.lastIndex = at
+      const m = open.exec(html)
+      start = m ? m.index : -1
+      tag = m ? m[1]!.toLowerCase() : ''
+    }
+    if (start < 0) break
+    if (noCloser.has(tag)) {
+      out.push(html.slice(at, start + 1))
+      at = start + 1
+      continue
+    }
+    const close = closeOf(tag)
+    let end: number
+    if (typeof close === 'string') {
+      const i = html.indexOf(close, start)
+      end = i < 0 ? -1 : i + close.length
+    } else {
+      close.lastIndex = start
+      const m = close.exec(html)
+      end = m ? m.index + m[0].length : -1
+    }
+    if (end < 0) {
+      // no closer from here on, so none for any later opener of this kind either
+      noCloser.add(tag)
+      out.push(html.slice(at, start + 1))
+      at = start + 1
+      if (typeof open === 'string') break
+      continue
+    }
+    out.push(html.slice(at, start), ' ')
+    at = end
+  }
+  out.push(html.slice(at))
+  return out.join('')
+}
+
 /** Readable text out of an HTML page: no scripts, styles or markup; headings, paragraphs and list items on their own lines. */
 export function htmlToText(html: string): { title: string; text: string } {
-  const title = decodeEntities(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '')
+  const title = decodeEntities(/<title[^<>]*>([^<]*)<\/title>/i.exec(html.slice(0, 200_000))?.[1] ?? '')
     .replace(/\s+/g, ' ')
     .trim()
   const text = decodeEntities(
-    html
-      .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<(script|style|noscript|svg|template|head|nav|footer|form|iframe)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    dropBlocks(
+      dropBlocks(html, '<!--', () => '-->'),
+      BLOCK_OPEN,
+      (tag) => new RegExp(`</${tag}\\s*>`, 'gi'),
+    )
       .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<li\b[^>]*>/gi, '\n- ')
+      .replace(/<li\b[^<>]*>/gi, '\n- ')
       .replace(/<\/(p|div|section|article|h[1-6]|li|tr|table|ul|ol|blockquote|pre|header|main)\s*>/gi, '\n')
-      .replace(/<h[1-6]\b[^>]*>/gi, '\n\n')
+      .replace(/<h[1-6]\b[^<>]*>/gi, '\n\n')
       .replace(/<\/t[dh]\s*>/gi, ' | ')
-      .replace(/<[^>]+>/g, ''),
+      // [^<>] and not [^>]: an opener with no closer is given up at the next '<' instead of being searched to the end of the page
+      .replace(/<[^<>]+>/g, ''),
   )
     .replace(/[ \t\f\v\u00a0]+/g, ' ')
     .replace(/ *\n */g, '\n')

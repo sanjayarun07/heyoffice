@@ -18,7 +18,15 @@ export const GENOFFICE_CLI =
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 export const MAX_AGENT_STEPS = 80
 export const MAX_TOOL_TEXT = 60_000
-export const MAX_LIVE_MCP = 4
+/**
+ * Most characters of conversation sent to the model in one request, about 110k tokens. Past it, the oldest
+ * tool results are replaced by a short note, so a long chat keeps working instead of failing on every message.
+ */
+export const MAX_HISTORY_CHARS = Number(process.env.HEYOFFICE_MAX_HISTORY_CHARS ?? 440_000)
+/** a model request that sends nothing for this long is given up on, so a stalled stream does not hold the turn forever */
+export const GATEWAY_IDLE_MS = 180_000
+/** each chat has up to three tool processes of its own (documents, images, video): room for four chats' worth */
+export const MAX_LIVE_MCP = 12
 export const MCP_IDLE_MS = 10 * 60 * 1000
 
 const KEY_NAMES = ['HEYCHAT_GATEWAY_KEY', 'OPENAI_COMPATIBLE_API_KEY']

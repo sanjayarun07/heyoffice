@@ -1,6 +1,6 @@
 import { ArrowUp, AtSign, Check, FileText, Paperclip, Square, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { MAX_TAGS, api, baseName, type AppConfig, type FileRef } from './api'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { MAX_TAGS, api, baseName, isPicture, type AppConfig, type FileRef } from './api'
 
 interface Props {
   config: AppConfig | null
@@ -11,7 +11,7 @@ interface Props {
   onTools: (tools: string[]) => void
   onSend: (text: string, attachments: FileRef[], tagged: FileRef[]) => Promise<boolean>
   onStop: () => void
-  onUpload: (file: File) => Promise<FileRef>
+  onUpload: (file: File, into?: string) => Promise<{ file: FileRef; id: string }>
   onError: (message: string) => void
   /** images of this chat the message points at; held by the app so image cards can add to it */
   tags: FileRef[]
@@ -24,7 +24,7 @@ interface Props {
 
 const MAX_BYTES = 50 * 1024 * 1024
 
-export function Composer({
+export const Composer = memo(function Composer({
   config,
   model,
   tools,
@@ -77,17 +77,29 @@ export function Composer({
     if (window.matchMedia('(min-width: 720px)').matches) area.current?.focus()
   }, [])
 
+  const mounted = useRef(true)
+  useEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+
   const addFiles = useCallback(
     async (files: File[]) => {
+      let into: string | undefined
       for (const file of files) {
+        // the person moved to another chat: the rest of the batch has no message to be attached to
+        if (!mounted.current) return
         if (file.size > MAX_BYTES) {
           onError(`${file.name} is larger than 50 MB.`)
           continue
         }
         setUploading((n) => n + 1)
         try {
-          const ref = await onUpload(file)
-          setAttachments((a) => [...a, ref])
+          const done = await onUpload(file, into)
+          into = done.id
+          setAttachments((a) => [...a, done.file])
         } catch (err) {
           onError(`Could not attach ${file.name}: ${(err as Error).message}`)
         } finally {
@@ -153,7 +165,11 @@ export function Composer({
             {conversationId &&
               tags.map((t) => (
                 <li key={`tag:${t.path}`} className="chip tag-chip">
-                  <img src={api.fileUrl(conversationId, t.path, t.mtime)} alt="" />
+                  {isPicture(t.path) ? (
+                    <img src={api.fileUrl(conversationId, t.path, t.mtime)} alt="" />
+                  ) : (
+                    <FileText size={14} />
+                  )}
                   <span className="chip-text">{baseName(t.path)}</span>
                   <button
                     type="button"
@@ -346,4 +362,4 @@ export function Composer({
       <p className="disclaimer">AI can make mistakes. Check documents before you send them on.</p>
     </div>
   )
-}
+})
