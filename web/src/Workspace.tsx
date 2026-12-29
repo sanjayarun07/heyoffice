@@ -130,8 +130,8 @@ export const Workspace = memo(function Workspace({ conversationId, version, runn
 
 function Thumb({ item, src }: { item: WorkspaceItem; src: string }) {
   if (item.kind === 'image') return <img src={src} alt="" loading="lazy" decoding="async" />
-  // #t asks the browser for a frame just inside the clip, so the tile is not black
-  if (item.kind === 'video') return <video src={`${src}#t=0.1`} muted playsInline preload="metadata" tabIndex={-1} />
+  // #t asks the browser for a frame from past the middle: the first frames of a clip are often dark, or an empty title card
+  if (item.kind === 'video') return <video src={`${src}#t=${item.seconds ? (item.seconds * 0.6).toFixed(1) : '0.1'}`} muted playsInline preload="metadata" tabIndex={-1} />
   return (
     <span className="ws-wave" aria-hidden="true">
       <AudioLines size={28} />
