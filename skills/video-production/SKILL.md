@@ -44,7 +44,7 @@ Look at the frame strip of each draft. Remake as another draft any clip whose su
 
 Then finish the drafts you are keeping, all in one step, with finish_video: each comes back as the same take at 1080p. Assemble from the finished files, not the drafts. A finished clip keeps the sound of its draft.
 
-When one thing in a clip is wrong and the rest is right, fix the clip instead of making it again. trim_video cuts a weak start or end and is free. edit_video changes one thing and keeps the rest: name what changes and what must stay ("make the mug deep blue; keep the beach, the light and the camera move"). It costs the same as a new clip of that length, so make the edit as a draft, compare its frames with the original, and finish the one you keep. Edit single shots, before assembly.
+When one thing in a clip is wrong and the rest is right, fix the clip instead of making it again. trim_video cuts a weak start or end and is free. reframe_video gives a clip another shape without black bars and is free: when the same video is wanted for a phone and for a wide screen, make it once and reframe it, and look at the frames it returns to check the subject is in the picture. edit_video changes one thing and keeps the rest: name what changes and what must stay ("make the mug deep blue; keep the beach, the light and the camera move"). It costs the same as a new clip of that length, so make the edit as a draft, compare its frames with the original, and finish the one you keep. Edit single shots, before assembly.
 
 When you call estimate_cost for the brief, describe the plan this way: each clip as a draft, the extra take where you plan one, and finish_seconds as the total length of the shots.
 

@@ -222,7 +222,7 @@ clip) beside more picture tools.
 
 ### Fixing a clip
 
-`trim_video` cuts a clip to the part between two times, on the server and free. `edit_video` changes one
+`reframe_video` gives a clip another shape (landscape, portrait, square) without black bars: it cuts a window of the new shape out of the picture and keeps it on the subject, or keeps the whole picture over a blurred copy of itself. A small vision model (`HEYOFFICE_LOOK_MODEL`, default `claude-haiku-5.5`, about a cent a clip) looks at a few frames to find the subject; without a gateway key it falls back to colour and movement (`server/tools/reframe-lib.ts`). Joining clips of different shapes uses the same blurred fill instead of black bars. `trim_video` cuts a clip to the part between two times, on the server and free. `edit_video` changes one
 thing in a clip and keeps the rest: the clip is uploaded to object storage under a random name, the video
 model reads it from a link that expires in 30 minutes, and the object is removed when the model is done.
 It needs object storage (`HEYOFFICE_S3_BUCKET`); without it the tool says so. An edit is charged like a

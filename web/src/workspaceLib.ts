@@ -76,6 +76,7 @@ const HOW: Record<string, string> = {
   captioned: 'Captioned',
   finished: '1080p final',
   trimmed: 'Trimmed',
+  reframed: 'Reframed',
   talking: 'Talking photo',
   motion: 'Motion graphic',
 }

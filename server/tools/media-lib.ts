@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MOTION_FPS, motionArgs, motionFrame, motionFrameCount, type MotionSpec } from './motion-lib'
+import { SAMPLE_FPS, MAX_SAMPLES, SAMPLE_WIDTH, blurFill, blurPlan, cropPlan, cropWindow, followSubject, lookFrameCount, sameShape, settle, subjectAnswer, subjectPrompt, windowFor, type ReframeFill, type ReframeFocus, type ReframePlan, type ReframeShape } from './reframe-lib'
 import { captionArgs, captionLayout, captionSvg, type Caption, type CaptionPosition, type Word } from './captions-lib'
 
 export const VIDEO_DIR = 'videos'
@@ -156,6 +157,136 @@ export async function trim(file: string, start: number, end: number, hasAudio: b
   await run(FFMPEG, trimArgs(file, start, end, hasAudio, out), 5 * 60_000, signal)
 }
 
+// ---------- reframing ----------
+
+/** Small RGB frames of a clip, evenly spaced, for finding where the subject is. */
+async function sampleFrames(file: string, info: MediaInfo, signal?: AbortSignal): Promise<{ frames: Uint8Array[]; fw: number; fh: number; stepSeconds: number }> {
+  const fw = SAMPLE_WIDTH
+  const fh = Math.max(2, Math.round((SAMPLE_WIDTH * (info.height ?? 720)) / (info.width ?? 1280) / 2) * 2)
+  const rate = Math.min(SAMPLE_FPS, MAX_SAMPLES / Math.max(info.seconds, 0.5))
+  const raw = await new Promise<Buffer>((resolve, reject) => {
+    execFile(
+      FFMPEG,
+      ['-v', 'error', '-i', file, '-an', '-vf', `fps=${rate.toFixed(4)},scale=${fw}:${fh},format=rgb24`, '-f', 'rawvideo', '-'],
+      { timeout: 120_000, maxBuffer: (MAX_SAMPLES + 4) * fw * fh * 3, encoding: 'buffer', signal },
+      (err, stdout) => (err ? reject(new Error('The clip could not be read to find its subject')) : resolve(stdout)),
+    )
+  })
+  const frames: Uint8Array[] = []
+  const bytes = fw * fh * 3
+  for (let at = 0; at + bytes <= raw.length && frames.length < MAX_SAMPLES; at += bytes) frames.push(raw.subarray(at, at + bytes))
+  return { frames, fw, fh, stepSeconds: 1 / rate }
+}
+
+/** A model that can look at pictures, asked where the subject is. */
+export interface Looker {
+  gateway: string
+  key: string
+  model: string
+}
+
+/** Where the subject's centre is in evenly spaced frames, by a model looking at them. Nothing when it cannot say. */
+async function lookForSubject(file: string, info: MediaInfo, axis: 'x' | 'y', shape: ReframeShape, looker: Looker, signal?: AbortSignal): Promise<number[] | undefined> {
+  const count = lookFrameCount(info.seconds)
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-look-'))
+  try {
+    // frame n is taken at n/(count-1) of the way through, the last one just before the end
+    const span = Math.max(info.seconds - 0.1, 0.1)
+    const pictures: string[] = []
+    for (let n = 0; n < count; n++) {
+      const out = join(dir, `${n}.jpg`)
+      await run(FFMPEG, ['-v', 'error', '-y', '-ss', ((span * n) / (count - 1)).toFixed(3), '-i', file, '-frames:v', '1', '-vf', 'scale=512:512:force_original_aspect_ratio=decrease', '-q:v', '5', out], 30_000, signal)
+      pictures.push((await readFile(out)).toString('base64'))
+    }
+    const res = await fetch(`${looker.gateway}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${looker.key}` },
+      body: JSON.stringify({
+        model: looker.model,
+        // the answer is a dozen characters; the room is for a model that thinks before it answers
+        max_tokens: 3000,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              ...pictures.map((data) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${data}` } })),
+              { type: 'text', text: subjectPrompt(count, axis, shape) },
+            ],
+          },
+        ],
+      }),
+      signal: timed(45_000, signal),
+    })
+    if (!res.ok) return undefined
+    const body = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> }
+    const content = body.choices?.[0]?.message?.content
+    return typeof content === 'string' ? subjectAnswer(content, count) : undefined
+  } catch (err) {
+    // stopping the call stops the reframe; any other trouble falls back to finding the subject by colour
+    if (signal?.aborted) throw err
+    return undefined
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+export interface Reframed extends ReframePlan {
+  /** for a followed crop: whether the window moves during the clip */
+  moves: boolean
+  /** how the subject was found: by a model looking at frames, or by colour and movement */
+  found?: 'looked' | 'colour'
+}
+
+/** Saves a copy of the clip in a new shape. The sound is carried over untouched. */
+export async function reframe(
+  file: string,
+  info: MediaInfo,
+  options: { shape: ReframeShape; fill: ReframeFill; focus: ReframeFocus; looker?: Looker },
+  out: string,
+  signal?: AbortSignal,
+): Promise<Reframed> {
+  const width = info.width ?? 1280
+  const height = info.height ?? 720
+  let plan: ReframePlan
+  let moves = false
+  let found: Reframed['found']
+  if (options.fill === 'blur') plan = blurPlan(width, height, options.shape)
+  else {
+    let path: { positions: number[]; stepSeconds: number } | undefined
+    const win = cropWindow(width, height, options.shape)
+    if (typeof options.focus !== 'string') {
+      // the places given are spread evenly from the first frame to the last
+      const places = options.focus.length ? options.focus : [0.5]
+      path = { positions: places, stepSeconds: places.length > 1 ? Math.max(info.seconds, 0.1) / (places.length - 1) : 1 }
+      moves = places.some((p) => p !== places[0])
+    } else if (options.focus === 'auto') {
+      if (win.slack > 0) {
+        const length = win.axis === 'x' ? width : height
+        const seen = options.looker ? await lookForSubject(file, info, win.axis, options.shape, options.looker, signal) : undefined
+        if (seen) {
+          const positions = settle(seen.map((centre) => windowFor(centre, win, length)))
+          path = { positions, stepSeconds: Math.max(info.seconds, 0.1) / (positions.length - 1) }
+          found = 'looked'
+        } else {
+          const small = await sampleFrames(file, info, signal)
+          path = { positions: followSubject(small.frames, small.fw, small.fh, win, length), stepSeconds: small.stepSeconds }
+          found = 'colour'
+        }
+        moves = path.positions.some((p) => p !== path!.positions[0])
+      }
+    }
+    plan = cropPlan(width, height, options.shape, options.focus, path)
+  }
+  const graph = options.fill === 'blur' ? ['-filter_complex', plan.filter, '-map', '[v]', '-map', '0:a?'] : ['-vf', plan.filter]
+  await run(
+    FFMPEG,
+    ['-v', 'error', '-y', '-i', file, ...graph, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', ...(info.hasAudio ? ['-c:a', 'copy'] : ['-an']), '-movflags', '+faststart', '-f', 'mp4', out],
+    Math.max(120_000, info.seconds * 20_000),
+    signal,
+  )
+  return { ...plan, moves, found }
+}
+
 /** A copy of a picture small enough to show a model, as JPEG. */
 export async function smallCopy(file: string, longest = 1280): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'heyoffice-small-'))
@@ -214,7 +345,7 @@ export async function fill(target: { abs: string }, produce: (tmp: string) => Pr
 
 export interface MediaRecord {
   path: string
-  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed' | 'music' | 'talking' | 'motion'
+  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed' | 'reframed' | 'music' | 'talking' | 'motion'
   prompt: string
   sources?: string[]
   seconds: number
@@ -553,7 +684,7 @@ export interface AssembleInput {
 /** The ffmpeg arguments that join clips and lay narration and music over them. Exported for tests. */
 export function assembleArgs(input: AssembleInput): string[] {
   const first = input.clips[0]!.info
-  // every clip is fitted into the first clip's frame, letterboxed if its shape differs
+  // every clip is fitted into the first clip's frame
   const w = (first.width ?? 1280) - ((first.width ?? 1280) % 2)
   const h = (first.height ?? 720) - ((first.height ?? 720) % 2)
   const args: string[] = ['-v', 'error', '-y']
@@ -568,8 +699,12 @@ export function assembleArgs(input: AssembleInput): string[] {
 
   const parts: string[] = []
   input.clips.forEach((c, i) => {
+    // a clip of another shape keeps its whole picture, over a blurred copy of itself instead of black bars
+    const fits = sameShape(c.info.width ?? w, c.info.height ?? h, w, h)
     parts.push(
-      `[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v${i}]`,
+      fits
+        ? `[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v${i}]`
+        : `${blurFill(w, h, `[${i}:v]`, `f${i}`)},setsar=1,fps=30,format=yuv420p[v${i}]`,
     )
     const seconds = Math.max(c.info.seconds, 0.1).toFixed(3)
     parts.push(

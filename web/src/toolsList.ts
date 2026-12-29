@@ -263,6 +263,17 @@ TOOLS.push(
     prompt: (v) => `Make a 5-second clip that continues from the attached clip (continue_from): ${v}. Then join the two into one video. ${clip}`,
   },
   {
+    id: 'reframe-clip',
+    group: 'Video',
+    title: 'Reframe a clip',
+    tagline: 'Landscape to phone, or back, without black bars',
+    before: '/studio/creator-ad.jpg',
+    needs: ['media'],
+    inputs: [{ label: 'Your clip', video: true }],
+    field: { label: 'New shape', placeholder: 'portrait, square or landscape', fallback: 'portrait' },
+    prompt: (v) => `Reframe the attached clip with reframe_video to this shape: ${v}. Look at the frames it returns; if the subject is cut off or off-centre, do it again with position set to where the subject is. ${clip}`,
+  },
+  {
     id: 'sharpen-clip',
     group: 'Video',
     title: 'Sharpen a clip',

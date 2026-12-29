@@ -38,12 +38,14 @@ import {
   sizeOf,
   smallCopy,
   trim,
+  reframe,
   record,
   renderMotion,
   ffmpegAvailable,
   transcribe,
   type VideoShape,
 } from './media-lib'
+import { REFRAME_FILLS, REFRAME_FOCUS, REFRAME_SHAPES, sameShape, type ReframeFill, type ReframeFocus, type ReframeShape } from './reframe-lib'
 import { ENTERS, MOTION_FPS, MOTION_MAX_LAYERS, MOTION_MAX_SECONDS, MOTION_SHAPES, parseMotion } from './motion-lib'
 import { CLIP_MODELS, estimate, pricesFrom, readPlan } from './pricing'
 
@@ -71,6 +73,8 @@ const MAX_MUSIC_SECONDS = 150
 const TALKING_MODEL = process.env.HEYOFFICE_TALKING_VIDEO_MODEL || 'heygen-avatar-iv'
 const MAX_TALKING_SECONDS = 60
 const IMAGE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
+/** looks at a few frames to find the subject a crop should stay on; about a cent a clip */
+const LOOK_MODEL = process.env.HEYOFFICE_LOOK_MODEL || 'claude-haiku-5.5'
 const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
 const DEFAULT_VOICE = process.env.HEYOFFICE_VOICE || 'af_heart'
 const MIN_SECONDS = 4
@@ -90,7 +94,7 @@ const INSTRUCTIONS = [
   'Four ways to hold shots together. start_image fixes how a clip begins. reference_images puts a given product or character into a scene that does not exist yet as a still: the model takes the look from the pictures and the scene from the prompt, which saves making a still first when only the subject matters and not the exact framing. continue_from starts a clip on the last frame of an earlier one, which makes one continuous take longer than a single clip allows, or carries a subject from one shot into the next without a jump; continue from the clip you will actually use (a draft\'s last frame is small, so when the join matters continue from the finished clip). end_image fixes where a clip ends: with a first and a last frame the model fills in the movement between them, which is the way to make a planned change (a product turning to show its label, a room going from empty to furnished, one scene becoming another) land exactly. A clip made to end on the next shot\'s start image cuts into it cleanly.',
   'talking_photo makes one portrait speak a recording, lips in step with the words: the way to a spokesperson or testimonial when there is a photo of the person, and the only video tool here that takes a photo of a real person. Record the line with generate_speech first.',
   'Words and numbers on screen. motion_graphic draws title cards, lower thirds, moving words, counters and simple bar charts from a description of layers, free and in seconds, with every word spelled as you wrote it. Use it for anything that is mainly text or flat shapes (an opening title, a price, a statistic, an end card with the call to action) and keep the video model for filmed-looking shots. Place layers with care: a text line is about 0.58 of its letter height wide per letter, so a 30-letter line at size 10 on a landscape frame is about as wide as the frame; lines closer than their size apart overlap. Look at the returned frames and remake it if anything collides.',
-  'Fixing a clip without starting over. trim_video cuts off a weak start or end, free. edit_video changes one thing in a clip and keeps the rest (an object, a colour, the setting, the light): say what changes and what stays. It remakes the clip from the original, so check the frames it returns against the original, and it is charged like a new clip of that length, so count it as a clip in estimate_cost. For a clip whose whole idea is wrong, make it again with generate_video.',
+  'Fixing a clip without starting over. trim_video cuts off a weak start or end, free. reframe_video gives a clip another shape (a landscape shot for a phone, or the reverse) without black bars, free: use it instead of making a shot again in another shape. edit_video changes one thing in a clip and keeps the rest (an object, a colour, the setting, the light): say what changes and what stays. It remakes the clip from the original, so check the frames it returns against the original, and it is charged like a new clip of that length, so count it as a clip in estimate_cost. For a clip whose whole idea is wrong, make it again with generate_video.',
   'The cheap way to a good clip is draft, then finish. quality "draft" makes the clip at 480p for about half the price, which is enough to see whether the shot worked: subject, motion, text. Remake a failed shot as another draft. Then finish_video turns each draft you keep into its 1080p final, the same take made sharper, for a small fraction of the clip\'s price. A drafted and finished clip costs less than one made at standard size and is sharper, so draft first whenever the shot uses the standard or premium model. It takes a minute or two longer. takes makes several versions of one shot at once, each charged: worth it for the shot the video depends on, or when the person wants to choose.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. generate_music makes an instrumental track of up to ${MAX_MUSIC_SECONDS} seconds for the bed under a video, and a music file the person attaches can be used the same way.`,
 ].join('\n')
@@ -161,6 +165,27 @@ const TOOLS = [
         file_name: { type: 'string', description: 'A short name for the result, without extension. By default the clip\'s name with "-trim".' },
       },
       required: ['video'],
+    },
+  },
+  {
+    name: 'reframe_video',
+    description:
+      'Give a clip a new shape without black bars, for example a landscape shot for a phone screen. Done on the server and free; the sound and length are unchanged. fill "crop" cuts a window of the new shape out of the picture and moves it to stay on the subject; fill "blur" keeps the whole picture and fills the rest of the frame with a blurred copy of it. Look at the frames it returns: if the subject is cut off or off-centre, call it again with position set to where the subject is, or with fill "blur".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        video: { type: 'string', description: 'Path of the clip in this chat' },
+        shape: { type: 'string', enum: Object.keys(REFRAME_SHAPES), description: 'The new shape: landscape 16:9, portrait 9:16, square 1:1' },
+        fill: { type: 'string', enum: [...REFRAME_FILLS], description: 'crop (default) fills the frame and loses the edges; blur keeps everything, smaller, over a blurred background. Use blur when the whole picture matters, such as text on screen or a wide product shot.' },
+        focus: { type: 'string', enum: [...REFRAME_FOCUS], description: 'For crop: where the window sits. auto (default) looks at the clip, finds what the shot is about and follows it; the others fix it to the middle or an edge.' },
+        position: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'For crop, instead of focus, when auto framed the wrong thing: where the window sits along the direction it can move, 0 = far left (or top), 0.5 = middle, 1 = far right (or bottom). One number holds it there; several move it evenly through the clip, e.g. [0.2, 0.8] pans from left to right.',
+        },
+        file_name: { type: 'string', description: 'A short name for the result, without extension. By default the clip\'s name with the shape.' },
+      },
+      required: ['video', 'shape'],
     },
   },
   {
@@ -360,6 +385,8 @@ async function withFrames(note: string, abs: string, info: Awaited<ReturnType<ty
   return { content }
 }
 
+/** following the subject reads the whole clip: longer than this belongs in an editor */
+const MAX_REFRAME_SECONDS = 600
 const clock = (seconds: number): string => `${seconds.toFixed(1)} s`
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
@@ -637,6 +664,37 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const done = await probe(target.abs)
       await record(ROOT, { path: target.rel, how: 'trimmed', prompt: `${clock(start)} to ${clock(end)} of ${path}`, sources: [path], seconds: done.seconds, at: Date.now() })
       return say(`Saved as ${target.rel}: ${clock(done.seconds)}, from ${clock(start)} to ${clock(end)} of ${path}`)
+    }
+
+    if (name === 'reframe_video') {
+      const path = str(args.video)
+      if (!path) return fail('video is required: the path of the clip to reframe')
+      const shape = str(args.shape) as ReframeShape
+      if (!(shape in REFRAME_SHAPES)) return fail(`shape must be one of: ${Object.keys(REFRAME_SHAPES).join(', ')}`)
+      const mode = (str(args.fill) || 'crop') as ReframeFill
+      if (!REFRAME_FILLS.includes(mode)) return fail(`fill must be one of: ${REFRAME_FILLS.join(', ')}`)
+      const places = Array.isArray(args.position) ? args.position.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).slice(0, 60).map((v) => Math.max(0, Math.min(1, v))) : []
+      const named = (str(args.focus) || 'auto') as (typeof REFRAME_FOCUS)[number]
+      const focus: ReframeFocus = places.length ? places : named
+      if (!REFRAME_FOCUS.includes(named)) return fail(`focus must be one of: ${REFRAME_FOCUS.join(', ')}`)
+      const abs = await resolveInside(ROOT, path)
+      const info = await probe(abs)
+      if (!info.hasVideo || !info.width || !info.height) return fail(`${path} is not a video clip`)
+      if (info.seconds > MAX_REFRAME_SECONDS) return fail(`${path} is ${clock(info.seconds)}; reframing takes a clip of up to ${MAX_REFRAME_SECONDS / 60} minutes.`)
+      if (sameShape(info.width, info.height, REFRAME_SHAPES[shape], 1)) return fail(`${path} is already ${shape} (${info.width}x${info.height}); nothing to do.`)
+      const from = path.replace(/^.*\//, '').replace(/\.[A-Za-z0-9]+$/, '')
+      const target = await claim(ROOT, VIDEO_DIR, str(args.file_name) ? stemFrom(args.file_name, from) : `${from}-${shape}`, 'mp4')
+      let made: { moves: boolean; found?: 'looked' | 'colour' } | undefined
+      const key = gatewayKey()
+      const looker = key ? { gateway: GATEWAY_URL, key, model: LOOK_MODEL } : undefined
+      await fill(target, async (tmp) => {
+        made = await reframe(abs, info, { shape, fill: mode, focus, looker }, tmp, extra.signal)
+      })
+      const done = await probe(target.abs)
+      const how = mode === 'blur' ? 'whole picture over a blurred background' : typeof focus !== 'string' ? `cropped at ${places.map((v) => v.toFixed(2)).join(' to ')}` : focus !== 'auto' ? `cropped at the ${focus}` : made?.moves ? 'cropped, following the subject' : 'cropped, held on the subject'
+      await record(ROOT, { path: target.rel, how: 'reframed', prompt: `${path} as ${shape}: ${how}`, sources: [path], seconds: done.seconds, at: Date.now() })
+      const soft = mode === 'crop' && Math.min(info.width, info.height) < 1000 ? ' The crop was enlarged to this size, so it is softer than the original: finish_video sharpens it.' : ''
+      return withFrames(`Saved as ${target.rel}: ${clock(done.seconds)}, ${done.width}x${done.height}, ${how}.${soft} Look at the frames: check that the subject is inside the picture throughout.`, target.abs, done, 6)
     }
 
     if (name === 'motion_graphic') {
