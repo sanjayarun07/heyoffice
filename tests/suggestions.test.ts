@@ -5,8 +5,8 @@ describe('suggestion categories', () => {
   const ids = (tools: string[]) => categoriesFor(tools).map((c) => c.id)
 
   it('offers only the kinds whose tools are on', () => {
-    expect(ids(['genoffice', 'web', 'images', 'media'])).toEqual(['workflows', 'video', 'images', 'documents', 'research', 'ask'])
-    expect(ids(['images', 'media'])).toEqual(['video', 'images', 'ask'])
+    expect(ids(['genoffice', 'web', 'images', 'media'])).toEqual(['workflows', 'ads', 'video', 'images', 'documents', 'research', 'ask'])
+    expect(ids(['images', 'media'])).toEqual(['ads', 'video', 'images', 'ask'])
     expect(ids(['genoffice'])).toEqual(['documents', 'ask'])
   })
 
