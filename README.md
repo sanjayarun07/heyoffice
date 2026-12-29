@@ -206,6 +206,12 @@ model for a shot the standard one cannot get right. `estimate_cost` prices all o
 with `HEYOFFICE_PREMIUM_VIDEO_MODEL` (default `seedance-2.5`) and `HEYOFFICE_FINISH_VIDEO_MODEL` (default
 `video-upscaler`). The presenter model has one size, so it has no draft.
 
+### Music and voices
+
+`generate_music` makes an instrumental track (`HEYOFFICE_MUSIC_MODEL`, default `lyria-3-pro-preview`), cut to
+the length asked with a fade, for the bed under a video. `generate_speech` takes `quality: "premium"` for a
+more natural voice (`HEYOFFICE_PREMIUM_SPEECH_MODEL`, default `elevenlabs-tts-turbo`).
+
 ### Fixing a clip
 
 `trim_video` cuts a clip to the part between two times, on the server and free. `edit_video` changes one

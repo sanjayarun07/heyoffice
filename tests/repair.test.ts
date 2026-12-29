@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { presignV4 } from '../server/blob'
-import { ffmpegAvailable, generateVideo, probe, trim, trimArgs } from '../server/tools/media-lib'
+import { audioFromStream, ffmpegAvailable, generateVideo, musicArgs, probe, trim, trimArgs } from '../server/tools/media-lib'
 
 const exec = promisify(execFile)
 
@@ -77,5 +77,20 @@ describe('trimming a clip', () => {
     expect(info.seconds).toBeLessThan(2.3)
     expect(info.hasAudio).toBe(true)
     expect(info.width).toBe(320)
+  })
+})
+
+describe('music', () => {
+  it('joins the audio pieces of a streamed answer and skips everything else', () => {
+    const piece = (data: string) => `data: ${JSON.stringify({ choices: [{ delta: { audio: { data: Buffer.from(data).toString('base64') } } }] })}`
+    const out = audioFromStream(['data: {"choices":[{"delta":{"content":"[[A0]]"}}]}', piece('abc'), '', 'data: not json', piece('def'), 'data: [DONE]'])
+    expect(out.toString()).toBe('abcdef')
+  })
+
+  it('fades out at the asked length and leaves a whole track alone', () => {
+    const cut = musicArgs('in', 20, 'o.mp3')
+    expect(cut[cut.indexOf('-t') + 1]).toBe('20.00')
+    expect(cut[cut.indexOf('-af') + 1]).toBe('afade=t=out:st=18.00:d=2.00')
+    expect(musicArgs('in', undefined, 'o.mp3')).not.toContain('-af')
   })
 })

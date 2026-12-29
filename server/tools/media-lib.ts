@@ -213,7 +213,7 @@ export async function fill(target: { abs: string }, produce: (tmp: string) => Pr
 
 export interface MediaRecord {
   path: string
-  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed'
+  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed' | 'music'
   prompt: string
   sources?: string[]
   seconds: number
@@ -446,6 +446,77 @@ export async function generateSpeech(
     // some voices answer with headerless 24 kHz 16-bit mono samples, which no player opens as a file
     const input = /pcm|l16/i.test(type) ? ['-f', 's16le', '-ar', '24000', '-ac', '1', '-i', raw] : ['-i', raw]
     await run(FFMPEG, ['-v', 'error', '-y', ...input, '-vn', '-c:a', 'libmp3lame', '-q:a', '3', '-f', 'mp3', out], 60_000, signal)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+const MUSIC_TIMEOUT_MS = 5 * 60_000
+
+/** The audio in a streamed chat answer: the music model sends its track as base64 pieces in `delta.audio.data`. */
+export function audioFromStream(lines: string[]): Buffer {
+  const parts: Buffer[] = []
+  for (const line of lines) {
+    if (!line.startsWith('data: ') || line.startsWith('data: [DONE]')) continue
+    let piece: unknown
+    try {
+      piece = JSON.parse(line.slice(6))
+    } catch {
+      continue
+    }
+    for (const choice of (piece as { choices?: Array<{ delta?: { audio?: { data?: string } } }> }).choices ?? []) {
+      const data = choice.delta?.audio?.data
+      if (data) parts.push(Buffer.from(data, 'base64'))
+    }
+  }
+  return Buffer.concat(parts)
+}
+
+/** The arguments that cut a track to `seconds` with a fade at the end, or only re-encode it when no length is asked. */
+export function musicArgs(input: string, seconds: number | undefined, out: string): string[] {
+  const fade = seconds ? Math.min(2, seconds / 4) : 0
+  return [
+    '-v', 'error', '-y', '-i', input, '-vn',
+    ...(seconds ? ['-t', seconds.toFixed(2), '-af', `afade=t=out:st=${(seconds - fade).toFixed(2)}:d=${fade.toFixed(2)}`] : []),
+    '-c:a', 'libmp3lame', '-q:a', '3', '-f', 'mp3', out,
+  ]
+}
+
+/** Makes a music track from a description and saves it as MP3, cut to `seconds` when given. */
+export async function generateMusic(
+  gateway: string,
+  key: string,
+  model: string,
+  prompt: string,
+  seconds: number | undefined,
+  out: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const combined = timed(MUSIC_TIMEOUT_MS, signal)
+  let bytes: Buffer = Buffer.alloc(0)
+  // the model now and then answers with no audio at all; a second request has always produced it
+  for (let attempt = 0; attempt < 2 && bytes.length < 2000; attempt++) {
+    try {
+      const res = await fetch(`${gateway}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        // the model only answers with audio as a stream
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], modalities: ['audio'], stream: true }),
+        signal: combined,
+      })
+      if (!res.ok) throw new Error(`The music model refused or failed (HTTP ${res.status}): ${await errorOf(res)}`)
+      bytes = audioFromStream((await res.text()).split('\n'))
+    } catch (err) {
+      if ((err as Error).name === 'TimeoutError') throw new Error(`The music model did not finish within ${MUSIC_TIMEOUT_MS / 60_000} minutes`)
+      throw err
+    }
+  }
+  if (bytes.length < 2000) throw new Error('The music model returned no audio')
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-music-'))
+  try {
+    const raw = join(dir, 'in')
+    await writeFile(raw, bytes)
+    await run(FFMPEG, musicArgs(raw, seconds, out), 120_000, signal)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

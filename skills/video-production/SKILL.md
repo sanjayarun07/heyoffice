@@ -62,6 +62,8 @@ When some clips of a batch fail, keep the ones that succeeded and remake only th
 
 Record the narration in the same step as the stills, before any clip is made: its result gives the real length. The narration should cover the picture with about a second of quiet at each end. If it is more than two seconds shorter or longer than the planned picture, fix it now, while it is cheap: rewrite it to length and record again, or change a shot's length before making that clip. A video whose voice stops halfway through reads as unfinished.
 
+For a video that should have music, make the bed with generate_music at the video's length (genre, instruments, tempo, mood; "instrumental, no vocals") and pass it to assemble_video as music; it is mixed under the voice. Record the final narration with quality "premium" once the script is settled.
+
 Assemble the clips in order with the narration. The assembly result states both lengths again; if they still differ by more than two seconds, fix and assemble again. Music cannot be generated here; a music file the person attached can go under the video.
 
 Watch the frames of the finished video once before replying.

@@ -29,6 +29,7 @@ import {
   fill,
   fitToFrame,
   frameStrip,
+  generateMusic,
   generateSpeech,
   generateVideo,
   probe,
@@ -58,6 +59,11 @@ const MAX_FINISH_BYTES = 40 * 1024 * 1024
 // how long the video model may read a clip it is editing from its temporary address
 const EDIT_LINK_SECONDS = 30 * 60
 const SPEECH_MODEL = process.env.HEYOFFICE_SPEECH_MODEL || 'kokoro-82m'
+// a more natural voice at a higher price, for the narration a finished video is judged by
+const PREMIUM_SPEECH_MODEL = process.env.HEYOFFICE_PREMIUM_SPEECH_MODEL || 'elevenlabs-tts-turbo'
+const PREMIUM_VOICES = ['Rachel', 'Sarah', 'Jessica', 'Brian', 'Eric', 'George']
+const MUSIC_MODEL = process.env.HEYOFFICE_MUSIC_MODEL || 'lyria-3-pro-preview'
+const MAX_MUSIC_SECONDS = 150
 const IMAGE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
 const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
 const DEFAULT_VOICE = process.env.HEYOFFICE_VOICE || 'af_heart'
@@ -78,7 +84,7 @@ const INSTRUCTIONS = [
   'Four ways to hold shots together. start_image fixes how a clip begins. reference_images puts a given product or character into a scene that does not exist yet as a still: the model takes the look from the pictures and the scene from the prompt, which saves making a still first when only the subject matters and not the exact framing. continue_from starts a clip on the last frame of an earlier one, which makes one continuous take longer than a single clip allows, or carries a subject from one shot into the next without a jump; continue from the clip you will actually use (a draft\'s last frame is small, so when the join matters continue from the finished clip). end_image fixes where a clip ends: with a first and a last frame the model fills in the movement between them, which is the way to make a planned change (a product turning to show its label, a room going from empty to furnished, one scene becoming another) land exactly. A clip made to end on the next shot\'s start image cuts into it cleanly.',
   'Fixing a clip without starting over. trim_video cuts off a weak start or end, free. edit_video changes one thing in a clip and keeps the rest (an object, a colour, the setting, the light): say what changes and what stays. It remakes the clip from the original, so check the frames it returns against the original, and it is charged like a new clip of that length, so count it as a clip in estimate_cost. For a clip whose whole idea is wrong, make it again with generate_video.',
   'The cheap way to a good clip is draft, then finish. quality "draft" makes the clip at 480p for about half the price, which is enough to see whether the shot worked: subject, motion, text. Remake a failed shot as another draft. Then finish_video turns each draft you keep into its 1080p final, the same take made sharper, for a small fraction of the clip\'s price. A drafted and finished clip costs less than one made at standard size and is sharper, so draft first whenever the shot uses the standard or premium model. It takes a minute or two longer. takes makes several versions of one shot at once, each charged: worth it for the shot the video depends on, or when the person wants to choose.',
-  `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
+  `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. generate_music makes an instrumental track of up to ${MAX_MUSIC_SECONDS} seconds for the bed under a video, and a music file the person attaches can be used the same way.`,
 ].join('\n')
 
 const TOOLS = [
@@ -149,15 +155,30 @@ const TOOLS = [
   },
   {
     name: 'generate_speech',
-    description: 'Turn text into a spoken voiceover saved as an MP3. Returns the saved path and how long it runs.',
+    description: 'Turn text into a spoken voiceover saved as an MP3. Returns the saved path and how long it runs. quality "premium" uses a more natural voice at about sixty times the price per character (still cents for an ad): use it for the final narration, and standard while the script is still changing.',
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', description: 'The words to speak, written as they should be said' },
         voice: { type: 'string', description: `Voice name (default ${DEFAULT_VOICE}). Kokoro voices: af_heart, af_bella, af_nicole (American women), am_michael, am_fenrir (American men), bf_emma (British woman), bm_george (British man).` },
+        quality: { type: 'string', enum: ['standard', 'premium'], description: `premium voices: ${PREMIUM_VOICES.slice(0, 3).join(', ')} (women), ${PREMIUM_VOICES.slice(3).join(', ')} (men); default ${PREMIUM_VOICES[0]}. Default standard.` },
         file_name: { type: 'string', description: 'A short name without extension, such as "narration"' },
       },
       required: ['text'],
+    },
+  },
+  {
+    name: 'generate_music',
+    description:
+      'Make an instrumental music track from a description, saved as an MP3: for the bed under a video (pass it to assemble_video as music) or on its own. Takes about half a minute. Returns the saved path and its length.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'The music: genre, instruments, tempo, mood, and how it should develop. Say "instrumental, no vocals" unless singing is wanted.' },
+        seconds: { type: 'integer', minimum: 5, maximum: MAX_MUSIC_SECONDS, description: 'Length to keep, with a fade at the end: the video\'s length for a bed. Without it the whole track is kept, usually two to three minutes.' },
+        file_name: { type: 'string', description: 'A short name without extension, such as "music-bed"' },
+      },
+      required: ['prompt'],
     },
   },
   {
@@ -518,12 +539,30 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         return fail(`The text is ${text.length} characters; one voiceover call takes up to ${MAX_SPEECH_CHARS}. Split it into parts.`)
       const key = gatewayKey()
       if (!key) return fail('Voice is not available: the gateway key is not set on the server.')
-      const voice = str(args.voice) || DEFAULT_VOICE
+      const premium = str(args.quality) === 'premium'
+      const asked = str(args.voice)
+      // a voice of the other model would be refused, so the default stands in for it
+      const voice = premium ? (PREMIUM_VOICES.find((v) => v.toLowerCase() === asked.toLowerCase()) ?? PREMIUM_VOICES[0]!) : asked || DEFAULT_VOICE
       const target = await claim(ROOT, AUDIO_DIR, stemFrom(args.file_name, text), 'mp3')
-      await fill(target, (tmp) => generateSpeech(GATEWAY_URL, key, SPEECH_MODEL, text, voice, tmp, extra.signal))
+      await fill(target, (tmp) => generateSpeech(GATEWAY_URL, key, premium ? PREMIUM_SPEECH_MODEL : SPEECH_MODEL, text, voice, tmp, extra.signal))
       const info = await probe(target.abs)
       await record(ROOT, { path: target.rel, how: 'speech', prompt: text, seconds: info.seconds, at: Date.now() })
       return say(`Saved as ${target.rel}: ${clock(info.seconds)} of speech (voice ${voice})`)
+    }
+
+    if (name === 'generate_music') {
+      const prompt = str(args.prompt)
+      if (!prompt) return fail('prompt is required: describe the music')
+      if (prompt.length > MAX_PROMPT) return fail(`The description is ${prompt.length} characters; the limit is ${MAX_PROMPT}`)
+      const key = gatewayKey()
+      if (!key) return fail('Music is not available: the gateway key is not set on the server.')
+      const seconds = typeof args.seconds === 'number' && Number.isFinite(args.seconds) ? Math.min(MAX_MUSIC_SECONDS, Math.max(5, Math.round(args.seconds))) : undefined
+      const target = await claim(ROOT, AUDIO_DIR, stemFrom(args.file_name, 'music'), 'mp3')
+      await fill(target, (tmp) => generateMusic(GATEWAY_URL, key, MUSIC_MODEL, prompt, seconds, tmp, extra.signal))
+      const info = await probe(target.abs)
+      await record(ROOT, { path: target.rel, how: 'music', prompt, seconds: info.seconds, at: Date.now() })
+      const short = seconds && info.seconds < seconds - 1 ? ` The track came out shorter than the ${seconds} s asked for.` : ''
+      return say(`Saved as ${target.rel}: ${clock(info.seconds)} of music.${short} Use listen to check it, or pass it to assemble_video as music.`)
     }
 
     if (name === 'assemble_video') {
