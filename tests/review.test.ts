@@ -223,3 +223,59 @@ describe('a model stuck repeating itself', () => {
     expect(messages.filter((m) => m.content === REPEAT_NOTE)).toHaveLength(1)
   })
 })
+
+describe('a loop of long passages', () => {
+  const block =
+    'Let me create the presentation with the correct layout and ensure it has the proper structure. I will use the "Blank" layout.\n' +
+    'I will create a five-slide presentation with the following structure:\n\n1. Title slide\n2. Who We Are\n3. What We Do\n4. Proof\n5. Pricing and Next Steps\n\n' +
+    'Let me create this presentation with the correct formatting and ensure it is properly structured. '.repeat(1) +
+    'I will use the correct slide indices for the setTransform operations and ensure the text is properly formatted. '.padEnd(600, 'x') + '\n'
+
+  it('is cut at the third copy of a passage of several paragraphs', async () => {
+    const { repeatStart } = await import('../server/gateway')
+    expect(block.length).toBeGreaterThan(900)
+    const intro = 'Here is the plan.\n'
+    expect(repeatStart(intro + block.repeat(2))).toBe(-1)
+    expect(repeatStart(intro + block.repeat(3))).toBe(intro.length + block.length)
+    // caught mid-copy as well, wherever the check happens to fall
+    expect(repeatStart(intro + block.repeat(3) + block.slice(0, 137))).toBeGreaterThan(0)
+  })
+
+  it('leaves long text that only shares phrases alone', async () => {
+    const { repeatStart } = await import('../server/gateway')
+    const rows = Array.from({ length: 400 }, (_, i) => `| Item ${i} | ${i * 3} units | in stock at the main warehouse |`).join('\n')
+    expect(repeatStart(rows)).toBe(-1)
+    const paras = Array.from({ length: 30 }, (_, i) => `Section ${i}. ` + 'The quarterly figures are summarised below and compared with the plan. '.repeat(2) + `Result ${i * 7}.`).join('\n\n')
+    expect(repeatStart(paras)).toBe(-1)
+  })
+})
+
+describe('the copies of a looping reply', () => {
+  it('are reported to the caller so they can be taken off the page', async () => {
+    const { runLoop } = await import('../server/loop')
+    let shown = ''
+    let round = 0
+    const end = await runLoop({
+      model: 'm',
+      system: { role: 'system', content: 's' },
+      messages: [{ role: 'user', content: 'go' }],
+      tools: [],
+      maxRounds: 5,
+      signal: new AbortController().signal,
+      isParallel: () => false,
+      execute: async () => ({ text: '', images: [], isError: false }),
+      onText: (d) => (shown += d),
+      onTextCut: (n) => (shown = shown.slice(0, shown.length - n)),
+      complete: async (o) => {
+        if (round++ === 0) {
+          o.onText('Plan. ' + 'again and again. '.repeat(10))
+          return { text: 'Plan. again and again. ', toolCalls: [], finishReason: 'repetition' }
+        }
+        o.onText('Done.')
+        return { text: 'Done.', toolCalls: [], finishReason: 'stop' }
+      },
+    })
+    expect(shown).toBe('Plan. again and again. Done.')
+    expect(end.text).toBe('Done.')
+  })
+})

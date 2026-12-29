@@ -228,6 +228,11 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
         assistant.text += delta
         emit({ type: 'text', delta })
       },
+      onTextCut: (chars) => {
+        // the copies the person watched arrive are taken back out, on the page and in what is saved
+        assistant.text = assistant.text.slice(0, Math.max(0, assistant.text.length - chars))
+        emit({ type: 'snapshot', message: structuredClone(assistant) })
+      },
       onToolNamed: (streamIndex, name) => {
         const step: Step = { id: randomUUID(), name, label: `${stepLabel(name, {})} · preparing`, status: 'running' }
         early.set(streamIndex, step)

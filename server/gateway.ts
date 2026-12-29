@@ -28,26 +28,31 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * Where a reply started going round in circles: the index just after the first copy of a passage that then
- * repeats at least five more times back to back, or -1. Looks only at the end of the text, so it is cheap to
- * call as the reply grows.
+ * repeats back to back, or -1. A short passage has to come six times before it counts (a list can repeat a
+ * short phrase); a passage of several paragraphs is a loop by its third copy. Looks only at the end of the
+ * text, so it is cheap to call as the reply grows.
  */
 export function repeatStart(text: string): number {
-  const tail = text.slice(-4000)
-  for (const unit of [40, 80, 160, 320]) {
-    if (tail.length < unit * 6) break
+  const tail = text.slice(-REPEAT_WINDOW)
+  for (const unit of [40, 160]) {
+    if (tail.length < unit * 3) break
     const last = tail.slice(-unit)
-    // the passage may be longer than `unit`: find its real period from where the last piece occurred before
+    // the passage is usually longer than `unit`: its real length is the distance back to where this piece last occurred
     const before = tail.lastIndexOf(last, tail.length - unit - 1)
     if (before < 0) continue
     const period = tail.length - unit - before
-    if (period < 20 || tail.length < period * 6) continue
+    if (period < 20) continue
+    const needed = period >= 600 ? 3 : period >= 200 ? 4 : 6
+    if (tail.length < period * needed) continue
     const passage = tail.slice(-period)
     let copies = 1
     while (tail.length >= period * (copies + 1) && tail.slice(-period * (copies + 1), -period * copies) === passage) copies++
-    if (copies >= 6) return text.length - period * (copies - 1)
+    if (copies >= needed) return text.length - period * (copies - 1)
   }
   return -1
 }
+/** how far back a loop is looked for: three copies of a passage up to 4,000 characters long */
+const REPEAT_WINDOW = 12_000
 
 /**
  * One streamed chat completion. Text deltas go to onText as they arrive; tool
