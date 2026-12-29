@@ -146,7 +146,7 @@ export function resumeHistory(history: LlmMessage[]): 'answered' | 'continue' {
 }
 
 /** HEYOFFICE_AUTO_TOOLS_MODEL: the model that runs tool work when the chat's model is Auto; unset, Auto runs it. */
-const AUTO_TOOLS_MODEL = setting('HEYOFFICE_AUTO_TOOLS_MODEL')
+export const AUTO_TOOLS_MODEL = setting('HEYOFFICE_AUTO_TOOLS_MODEL')
 
 /**
  * Runs one user turn to completion: model round, tool calls, model round, until
@@ -227,6 +227,9 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
       onText: (delta) => {
         assistant.text += delta
         emit({ type: 'text', delta })
+      },
+      onModel: (name) => {
+        assistant.model = name
       },
       onTextCut: (chars) => {
         // the copies the person watched arrive are taken back out, on the page and in what is saved

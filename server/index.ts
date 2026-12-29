@@ -1,3 +1,4 @@
+import { AUTO_TOOLS_MODEL } from './agent'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { link, mkdir, rm, stat } from 'node:fs/promises'
@@ -285,6 +286,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       defaultModel: await defaultModel(),
       servers: SERVERS.map(({ id, label, description }) => ({ id, label, description })),
       keyPresent: !!gatewayKey(),
+      // which model runs tool work when a chat is on Auto; null means Auto itself does
+      autoToolsModel: AUTO_TOOLS_MODEL ?? null,
     })
   }
 

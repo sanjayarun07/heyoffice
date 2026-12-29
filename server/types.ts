@@ -27,6 +27,8 @@ export interface UiMessage {
   files?: FileRef[]
   error?: string
   stopped?: boolean
+  /** the model that wrote this reply, as the gateway named it */
+  model?: string
 }
 
 export type LlmContent =

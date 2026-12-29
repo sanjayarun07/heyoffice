@@ -6,6 +6,8 @@ export interface Completion {
   text: string
   toolCalls: Array<LlmToolCall & { index: number }>
   finishReason: string | null
+  /** the model that answered, as the gateway names it: for "Auto" this is the one it routed to */
+  model?: string
 }
 
 export class GatewayError extends Error {}
@@ -132,6 +134,7 @@ export async function streamCompletion(opts: {
   let text = ''
   let checkedAt = 0
   let looping = false
+  let answeredBy: string | undefined
   let finishReason: string | null = null
   const calls: Array<{ id: string; name: string; args: string }> = []
   const decoder = new TextDecoder()
@@ -142,6 +145,7 @@ export async function streamCompletion(opts: {
     const data = line.slice(5).trim()
     if (!data || data === '[DONE]') return
     let chunk: {
+      model?: string
       error?: { message?: string }
       choices?: Array<{
         finish_reason?: string | null
@@ -161,6 +165,7 @@ export async function streamCompletion(opts: {
       return
     }
     if (chunk.error) throw new GatewayError(chunk.error.message ?? 'Gateway stream error')
+    if (chunk.model) answeredBy = chunk.model
     const choice = chunk.choices?.[0]
     if (!choice) return
     if (choice.finish_reason) finishReason = choice.finish_reason
@@ -209,9 +214,10 @@ export async function streamCompletion(opts: {
   }
   if (pending.trim() && !looping) handle(pending.trim())
   // a tool call cut off with the loop has half its arguments: it is dropped with the repeats
-  if (looping) return { text, finishReason: 'repetition', toolCalls: [] }
+  if (looping) return { text, finishReason: 'repetition', toolCalls: [], model: answeredBy }
 
   return {
+    model: answeredBy,
     text,
     finishReason,
     toolCalls: calls.flatMap((c, i) =>

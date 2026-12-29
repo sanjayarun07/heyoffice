@@ -42,6 +42,8 @@ export interface LoopOptions {
   /** whether calls to this tool may run alongside the other calls of the same round */
   isParallel(name: string): boolean
   onText?(delta: string): void
+  /** which model the gateway says answered a round */
+  onModel?(model: string): void
   /** the last `chars` characters sent to onText were the repeats of a looping reply and are not part of it */
   onTextCut?(chars: number): void
   /** the model has named a tool and is still writing its arguments */
@@ -150,6 +152,7 @@ export async function runLoop(opts: LoopOptions): Promise<LoopEnd> {
       throw err
     }
     last = completion
+    if (completion.model) opts.onModel?.(completion.model)
     if (completion.finishReason === 'repetition' && roundText.length > completion.text.length)
       opts.onTextCut?.(roundText.length - completion.text.length)
 
