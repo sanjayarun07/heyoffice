@@ -2007,11 +2007,13 @@ th {
   outline-offset: 2px;
 }
 .tool-slot img,
+.tool-slot video,
 .tool-slot-empty {
   width: 100%;
   height: 176px;
 }
-.tool-slot img {
+.tool-slot img,
+.tool-slot video {
   object-fit: contain;
   background: var(--surface);
 }

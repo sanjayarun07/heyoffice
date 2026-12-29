@@ -64,6 +64,9 @@ const PREMIUM_SPEECH_MODEL = process.env.HEYOFFICE_PREMIUM_SPEECH_MODEL || 'elev
 const PREMIUM_VOICES = ['Rachel', 'Sarah', 'Jessica', 'Brian', 'Eric', 'George']
 const MUSIC_MODEL = process.env.HEYOFFICE_MUSIC_MODEL || 'lyria-3-pro-preview'
 const MAX_MUSIC_SECONDS = 150
+// one photo and a voice recording in, a lip-synced talking video out
+const TALKING_MODEL = process.env.HEYOFFICE_TALKING_VIDEO_MODEL || 'heygen-avatar-iv'
+const MAX_TALKING_SECONDS = 60
 const IMAGE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
 const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
 const DEFAULT_VOICE = process.env.HEYOFFICE_VOICE || 'af_heart'
@@ -82,6 +85,7 @@ const INSTRUCTIONS = [
   'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; listen returns the words spoken.',
   'Video is the costly part of this work: a clip is charged by the second and a finished video is usually several clips plus remakes. So when a request will take more than two clips, show the person the plan with the figure from estimate_cost and wait for their go-ahead before making stills or clips. Skip the wait when they have already said to go ahead without checking, and for a single short clip, where asking costs more of their time than the clip does.',
   'Four ways to hold shots together. start_image fixes how a clip begins. reference_images puts a given product or character into a scene that does not exist yet as a still: the model takes the look from the pictures and the scene from the prompt, which saves making a still first when only the subject matters and not the exact framing. continue_from starts a clip on the last frame of an earlier one, which makes one continuous take longer than a single clip allows, or carries a subject from one shot into the next without a jump; continue from the clip you will actually use (a draft\'s last frame is small, so when the join matters continue from the finished clip). end_image fixes where a clip ends: with a first and a last frame the model fills in the movement between them, which is the way to make a planned change (a product turning to show its label, a room going from empty to furnished, one scene becoming another) land exactly. A clip made to end on the next shot\'s start image cuts into it cleanly.',
+  'talking_photo makes one portrait speak a recording, lips in step with the words: the way to a spokesperson or testimonial when there is a photo of the person, and the only video tool here that takes a photo of a real person. Record the line with generate_speech first.',
   'Fixing a clip without starting over. trim_video cuts off a weak start or end, free. edit_video changes one thing in a clip and keeps the rest (an object, a colour, the setting, the light): say what changes and what stays. It remakes the clip from the original, so check the frames it returns against the original, and it is charged like a new clip of that length, so count it as a clip in estimate_cost. For a clip whose whole idea is wrong, make it again with generate_video.',
   'The cheap way to a good clip is draft, then finish. quality "draft" makes the clip at 480p for about half the price, which is enough to see whether the shot worked: subject, motion, text. Remake a failed shot as another draft. Then finish_video turns each draft you keep into its 1080p final, the same take made sharper, for a small fraction of the clip\'s price. A drafted and finished clip costs less than one made at standard size and is sharper, so draft first whenever the shot uses the standard or premium model. It takes a minute or two longer. takes makes several versions of one shot at once, each charged: worth it for the shot the video depends on, or when the person wants to choose.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. generate_music makes an instrumental track of up to ${MAX_MUSIC_SECONDS} seconds for the bed under a video, and a music file the person attaches can be used the same way.`,
@@ -108,6 +112,21 @@ const TOOLS = [
         file_name: { type: 'string', description: 'A short name without extension, such as "shot-1-door-opens"' },
       },
       required: ['prompt'],
+    },
+  },
+  {
+    name: 'talking_photo',
+    description:
+      `Make the person in one portrait say a recording: a lip-synced talking video as long as the recording (up to ${MAX_TALKING_SECONDS} seconds), in the portrait's shape. Record the words first with generate_speech, or use a voice file the person attached. For a spokesperson, testimonial or explainer from a single photo; about five cents a second. Returns the saved path and a strip of frames.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        image: { type: 'string', description: 'Path of the portrait in this chat: one person, face clearly visible' },
+        speech: { type: 'string', description: 'Path of the voice recording in this chat (mp3, wav or m4a)' },
+        manner: { type: 'string', description: 'How they speak and move, e.g. "warm, relaxed, small nods, looks at the camera"' },
+        file_name: { type: 'string', description: 'A short name for the result, without extension' },
+      },
+      required: ['image', 'speech'],
     },
   },
   {
@@ -467,6 +486,44 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       // the finishing model has kept the sound in every test; if one day it does not, the model is told
       const sound = info.hasAudio && !done.hasAudio ? ' The result is silent: the source clip\'s sound was not carried over.' : ''
       return withFrames(`Saved as ${target.rel}: ${clock(done.seconds)}, ${done.width}x${done.height}, from ${path}.${sound}`, target.abs, done)
+    }
+
+    if (name === 'talking_photo') {
+      const imagePath = str(args.image)
+      const speechPath = str(args.speech)
+      if (!imagePath || !speechPath) return fail('image and speech are both required: a portrait and a voice recording')
+      const key = gatewayKey()
+      if (!key) return fail('Video is not available: the gateway key is not set on the server.')
+      const store = blobs()
+      if (!store)
+        return fail('A talking photo is not available on this server: the model reads the recording from a temporary web address, which needs file storage (HEYOFFICE_S3_BUCKET) to be set up. Use generate_video with model "presenter" and the line in quotes instead.')
+      const speechAbs = await resolveInside(ROOT, speechPath)
+      const sound = await probe(speechAbs)
+      if (!sound.hasAudio) return fail(`${speechPath} has no sound`)
+      if (sound.seconds > MAX_TALKING_SECONDS + 0.5) return fail(`${speechPath} is ${clock(sound.seconds)}; a talking photo takes up to ${MAX_TALKING_SECONDS} seconds. Split the script and make one video per part.`)
+      const image = { bytes: await smallCopy(await resolveInside(ROOT, imagePath), 1536), mimeType: 'image/jpeg' }
+      const temp = `tmp/talk/${randomBytes(16).toString('hex')}.${speechPath.split('.').pop()?.toLowerCase() === 'wav' ? 'wav' : speechPath.toLowerCase().endsWith('.m4a') ? 'm4a' : 'mp3'}`
+      await store.put(temp, speechAbs)
+      let bytes: Buffer
+      try {
+        bytes = await generateVideo({
+          gateway: GATEWAY_URL,
+          key,
+          model: TALKING_MODEL,
+          prompt: str(args.manner) || 'They speak naturally to the camera.',
+          seconds: Math.max(1, Math.round(sound.seconds)),
+          size: '',
+          talking: { image, audioUrl: store.link(temp, EDIT_LINK_SECONDS) },
+          signal: extra.signal,
+        })
+      } finally {
+        await store.remove(temp).catch(() => {})
+      }
+      const target = await claim(ROOT, VIDEO_DIR, stemFrom(args.file_name, 'talking'), 'mp4')
+      await fill(target, (tmp) => writeFile(tmp, bytes))
+      const done = await probe(target.abs)
+      await record(ROOT, { path: target.rel, how: 'talking', prompt: `Talking photo: ${imagePath} saying ${speechPath}`, sources: [imagePath, speechPath], seconds: done.seconds, at: Date.now() })
+      return withFrames(`Saved as ${target.rel}: ${clock(done.seconds)}, ${done.width}x${done.height}, ${done.hasAudio ? 'with the voice' : 'silent: the voice was not carried over, so lay it back with assemble_video'}.`, target.abs, done)
     }
 
     if (name === 'edit_video') {

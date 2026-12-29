@@ -1,8 +1,10 @@
 /** The Tools page: one-step picture jobs. Each is a ready-made request run on the person's own picture. */
 
 export interface ToolInput {
-  /** what this picture is, e.g. "Your product" */
+  /** what this file is, e.g. "Your product" */
   label: string
+  /** a video clip instead of a picture */
+  video?: boolean
 }
 
 export interface ToolField {
@@ -14,12 +16,17 @@ export interface ToolField {
 
 export interface Tool {
   id: string
-  group: 'Marketing' | 'Image' | 'Camera and light'
+  group: 'Marketing' | 'Image' | 'Video' | 'Camera and light'
   title: string
   tagline: string
   /** pictures for the card, as paths the site serves */
   before: string
-  after: string
+  /** absent for a tool whose result is a video: the card then shows one picture */
+  after?: string
+  /** tool groups to switch on besides images */
+  needs?: string[]
+  /** the field must be filled in, e.g. the words to say */
+  required?: boolean
   inputs: ToolInput[]
   field?: ToolField
   /** done by a slower single-purpose model: about a minute, not seconds */
@@ -170,6 +177,103 @@ export const TOOLS: Tool[] = [
       `Show the subject of the attached picture from a different camera angle: ${v}. Keep the subject, its colours and details, the background and the lighting the same. ${keep}`,
   },
 ]
+
+const clip = 'Show me the result; a sentence on what you did is enough. Do not ask me anything first and do not write a plan: this is a one-step job.'
+
+TOOLS.push(
+  {
+    id: 'image-edit',
+    group: 'Image',
+    title: 'Edit with words',
+    tagline: 'Describe a change and get the picture back with it',
+    before: '/studio/livingroom.jpg',
+    inputs: [{ label: 'Your picture' }],
+    field: { label: 'The change', placeholder: 'e.g. make the sofa dark green', fallback: 'improve the light and colour so it looks professionally shot' },
+    prompt: (v) => `Change the attached picture: ${v}. Keep everything else exactly as it is. ${keep}`,
+  },
+  {
+    id: 'erase',
+    group: 'Image',
+    title: 'Erase',
+    tagline: 'Take something out and fill in what was behind it',
+    before: '/studio/breakfast.jpg',
+    inputs: [{ label: 'Your picture' }],
+    field: { label: 'What to remove', placeholder: 'e.g. the cup on the left', fallback: 'any text, logos and watermarks' },
+    prompt: (v) => `Remove this from the attached picture: ${v}. Fill the space with what would naturally be behind it and keep everything else the same. ${keep}`,
+  },
+  {
+    id: 'borrow-look',
+    group: 'Image',
+    title: 'Borrow a look',
+    tagline: 'Your subject in the style of another picture',
+    before: '/studio/sneaker.jpg',
+    after: '/studio/fintech.jpg',
+    inputs: [{ label: 'Your subject' }, { label: 'The look' }],
+    prompt: () =>
+      `Two pictures are attached: the first is my subject, the second has the look I want. Make a new picture of my subject in the second picture's style: its colours, light, composition and mood. Keep my subject itself recognisably the same. ${keep}`,
+  },
+  {
+    id: 'animate',
+    group: 'Video',
+    title: 'Animate a picture',
+    tagline: 'A short clip that starts from your picture',
+    before: '/studio/ocean.jpg',
+    needs: ['media'],
+    slow: true,
+    inputs: [{ label: 'Your picture' }],
+    field: { label: 'What moves', placeholder: 'e.g. slow push-in, steam rising', fallback: 'gentle natural motion in the scene and a slow push-in' },
+    prompt: (v) => `Make a 5-second clip that starts from the attached picture, in its shape: ${v}. If the picture shows a real person, use the presenter model. ${clip}`,
+  },
+  {
+    id: 'talking-photo',
+    group: 'Video',
+    title: 'Talking photo',
+    tagline: 'A portrait that says your words',
+    before: '/studio/headshot.jpg',
+    needs: ['media'],
+    slow: true,
+    required: true,
+    inputs: [{ label: 'A portrait' }],
+    field: { label: 'The words', placeholder: 'What they should say, up to about 100 words', fallback: '' },
+    prompt: (v) => `Record these words as a voiceover with the premium quality, in a voice that suits the person in the attached portrait, then make the portrait say it with talking_photo: "${v}". ${clip}`,
+  },
+  {
+    id: 'change-clip',
+    group: 'Video',
+    title: 'Change a clip',
+    tagline: 'Redo one thing in a clip and keep the rest',
+    before: '/studio/kettle-ad.jpg',
+    needs: ['media'],
+    slow: true,
+    required: true,
+    inputs: [{ label: 'Your clip', video: true }],
+    field: { label: 'The change', placeholder: 'e.g. make the mug deep blue', fallback: '' },
+    prompt: (v) => `Edit the attached clip with edit_video: ${v}. Keep everything else the same. ${clip}`,
+  },
+  {
+    id: 'extend-clip',
+    group: 'Video',
+    title: 'Extend a clip',
+    tagline: 'Carry the shot on from its last frame',
+    before: '/studio/ocean.jpg',
+    needs: ['media'],
+    slow: true,
+    inputs: [{ label: 'Your clip', video: true }],
+    field: { label: 'What happens next', placeholder: 'e.g. the camera rises over the water', fallback: 'the shot carries on naturally in the same direction' },
+    prompt: (v) => `Make a 5-second clip that continues from the attached clip (continue_from): ${v}. Then join the two into one video. ${clip}`,
+  },
+  {
+    id: 'sharpen-clip',
+    group: 'Video',
+    title: 'Sharpen a clip',
+    tagline: 'The same clip at 1080p',
+    before: '/studio/creator-ad.jpg',
+    needs: ['media'],
+    slow: true,
+    inputs: [{ label: 'Your clip', video: true }],
+    prompt: () => `Finish the attached clip at 1080p with finish_video. ${clip}`,
+  },
+)
 
 /** tool group every tool here needs switched on */
 export const TOOLS_NEED = 'images'

@@ -527,8 +527,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
 
   /** a tool from the Tools page: the pictures go into a new chat and the request is sent with them */
   const runTool = useCallback(
-    async (request: string, files: File[]): Promise<boolean> => {
-      const withTools = tools.includes(TOOLS_NEED) ? tools : [...tools, TOOLS_NEED]
+    async (request: string, files: File[], needs: string[] = []): Promise<boolean> => {
+      const withTools = [...new Set([...tools, TOOLS_NEED, ...needs])]
       try {
         const first = await upload(files[0]!)
         const rest = await Promise.all(files.slice(1).map((f) => upload(f, first.id)))

@@ -27,6 +27,8 @@ Reply with a brief the person can approve or change in one read:
 
 If their message already says to go ahead without checking (in any words: "just make it", "don't ask", "go ahead"), write the brief and carry straight on to the stills in the same turn; stopping to ask would be asking twice. Otherwise end the brief with one line saying they can reply "go ahead" or say what to change, then stop and wait for their answer.
 
+When the person attaches a photo of a real person who should speak (themselves, a founder, a customer who agreed), the creator shots are talking photos: record each line with generate_speech at premium quality in a voice that suits them, then talking_photo makes the portrait say it. It keeps their face exactly, which the presenter model does not. Light music under the finished ad comes from generate_music at the ad's length.
+
 How these ads are built:
 
 - 15 to 30 seconds, portrait, three to five shots.

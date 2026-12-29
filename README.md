@@ -212,6 +212,14 @@ with `HEYOFFICE_PREMIUM_VIDEO_MODEL` (default `seedance-2.5`) and `HEYOFFICE_FIN
 the length asked with a fade, for the bed under a video. `generate_speech` takes `quality: "premium"` for a
 more natural voice (`HEYOFFICE_PREMIUM_SPEECH_MODEL`, default `elevenlabs-tts-turbo`).
 
+### Talking photo and ad templates
+
+`talking_photo` makes the person in one portrait say a recording (`HEYOFFICE_TALKING_VIDEO_MODEL`, default
+`heygen-avatar-iv`): the recording goes to object storage under a random name and the model reads it from a
+30-minute link, so it needs `HEYOFFICE_S3_BUCKET`. The new-chat screen has an "Ad templates" tab of ready
+briefs, and the Tools page has a Video group (animate a picture, talking photo, change, extend and sharpen a
+clip) beside more picture tools.
+
 ### Fixing a clip
 
 `trim_video` cuts a clip to the part between two times, on the server and free. `edit_video` changes one

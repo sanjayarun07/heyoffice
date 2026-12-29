@@ -213,7 +213,7 @@ export async function fill(target: { abs: string }, produce: (tmp: string) => Pr
 
 export interface MediaRecord {
   path: string
-  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed' | 'music'
+  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed' | 'music' | 'talking'
   prompt: string
   sources?: string[]
   seconds: number
@@ -289,6 +289,8 @@ export interface VideoRequest {
   references?: Array<{ bytes: Buffer; mimeType: string }>
   /** a web address of the clip to change: the model reads it from there, as it refuses a clip sent inside the request */
   sourceVideo?: string
+  /** a portrait and the web address of a voice recording: the model makes the person in the portrait say it */
+  talking?: { image: { bytes: Buffer; mimeType: string }; audioUrl: string }
   signal?: AbortSignal
 }
 
@@ -315,7 +317,19 @@ export async function generateVideo(req: VideoRequest): Promise<Buffer> {
   const auth = { Authorization: `Bearer ${req.key}` }
   try {
     let created: Response
-    if (req.sourceVideo) {
+    if (req.talking) {
+      created = await fetch(`${req.gateway}/videos`, {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        // this model takes its length from the recording and its shape from the portrait
+        body: JSON.stringify({
+          model: req.model,
+          prompt: req.prompt,
+          input_references: [...referenceImages([req.talking.image]), { type: 'audio_url', audio_url: { url: req.talking.audioUrl } }],
+        }),
+        signal,
+      })
+    } else if (req.sourceVideo) {
       created = await fetch(`${req.gateway}/videos`, {
         method: 'POST',
         headers: { ...auth, 'Content-Type': 'application/json' },

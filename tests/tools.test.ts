@@ -10,13 +10,15 @@ describe('tools page', () => {
     expect(new Set(TOOLS.map((t) => t.id)).size).toBe(TOOLS.length)
     for (const t of TOOLS) {
       expect(existsSync(join(PUBLIC, t.before)), `${t.id} before`).toBe(true)
-      expect(existsSync(join(PUBLIC, t.after)), `${t.id} after`).toBe(true)
+      if (t.after) expect(existsSync(join(PUBLIC, t.after)), `${t.id} after`).toBe(true)
+      if (t.required) expect(t.field, `${t.id} needs a field to require`).toBeTruthy()
       expect(t.inputs.length, t.id).toBeGreaterThan(0)
     }
   })
 
   it('writes a complete request with or without the optional detail', () => {
-    for (const t of TOOLS) {
+    // a tool whose field is required is never sent empty: the Run button stays off
+    for (const t of TOOLS.filter((x) => !x.required)) {
       const empty = requestFor(t, '   ')
       expect(empty, t.id).not.toMatch(/undefined|: \.|:  /)
       expect(empty, t.id).toContain('attached')

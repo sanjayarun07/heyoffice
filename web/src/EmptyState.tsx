@@ -53,6 +53,38 @@ const CATEGORIES: Category[] = [
     ],
   },
   {
+    id: 'ads',
+    label: 'Ad templates',
+    needs: ['images', 'media'],
+    sub: 'Proven ad shapes. Swap in your product and facts; it shows the brief and the price before making anything.',
+    items: [
+      {
+        title: 'Problem, then product',
+        text: 'Make a 15-second vertical ad for [product] in the problem-solution shape: 3 seconds on the problem ([the problem]), the product arriving as the answer, one proof point ([a fact I can stand behind]), and a closing line with [price or offer]. I will attach the product photo. Show me the brief first.',
+      },
+      {
+        title: 'Spokesperson from a photo',
+        text: 'I will attach a portrait. Make a 20-second vertical spokesperson ad where that person says, in a premium voice that suits them: "[the script, about 50 words]". Use the talking photo, add captions, and end on a card with [brand and offer]. Show me the brief first.',
+      },
+      {
+        title: 'Three reasons',
+        text: 'Make a 20-second vertical ad for [product] as "three reasons": a hook line, then three short shots each showing one reason ([reason 1], [reason 2], [reason 3]) with a big caption, then the product and [price]. Voiceover throughout, light music under it. I will attach the product photo. Show me the brief first.',
+      },
+      {
+        title: 'Before and after',
+        text: 'Make a 12-second vertical before-and-after ad for [product]: the "before" scene ([what it looks like without it]), a quick transition, the "after" scene with the product, and a closing line. Only show results I have told you are real. I will attach the product photo. Show me the brief first.',
+      },
+      {
+        title: 'Unboxing',
+        text: 'Make a 15-second vertical unboxing ad for [product]: hands opening the box on a clean table, the product lifted out, two close-ups of details ([detail 1], [detail 2]), and an end card with [brand and price]. Soft music, no voice. I will attach the product photo. Show me the brief first.',
+      },
+      {
+        title: 'Offer countdown',
+        text: 'Make a 10-second square ad for [brand]\'s sale: bold text "[offer, e.g. 30% off]", three fast product shots, "[end date]" and "[where to buy]" on the last frame, with upbeat music. I will attach product photos. Show me the brief first.',
+      },
+    ],
+  },
+  {
     id: 'video',
     label: 'Video',
     needs: ['media'],
