@@ -13,7 +13,8 @@ import {
   type UiMessage,
 } from './api'
 import { Composer } from './Composer'
-import { EmptyState, MessageList } from './Messages'
+import { EmptyState } from './EmptyState'
+import { MessageList } from './Messages'
 import { PreviewPanel } from './PreviewPanel'
 import { Sidebar } from './Sidebar'
 
@@ -26,6 +27,9 @@ function idFromHash(): string | null {
   const m = /^#\/c\/([0-9a-f-]{36})$/.exec(window.location.hash)
   return m ? m[1]! : null
 }
+
+/** one array for "no tools", so the empty state is not redrawn with a new one on every render */
+const NO_TOOLS: string[] = []
 
 export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => void }) {
   const [config, setConfig] = useState<AppConfig | null>(null)
@@ -483,10 +487,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         )}
 
         {empty ? (
-          <EmptyState
-            mode={!modelHasTools ? 'text' : tools.includes('genoffice') ? 'documents' : tools.includes('media') ? 'video' : tools.includes('images') ? 'images' : tools.includes('web') ? 'web' : 'text'}
-            onPick={pick}
-          />
+          <EmptyState ready={config !== null} tools={modelHasTools ? tools : NO_TOOLS} onPick={pick} />
         ) : (
           <MessageList
             conversationId={activeId!}

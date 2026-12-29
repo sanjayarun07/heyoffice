@@ -914,11 +914,59 @@ th {
   color: var(--text-2);
   font-size: var(--t-headline);
 }
-.suggestions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.suggest-bar {
+  display: flex;
+  align-items: center;
   gap: var(--s3);
   margin-top: var(--s8);
+}
+.suggest-tabs {
+  display: flex;
+  gap: var(--s2);
+  flex: 1;
+  min-width: 0;
+  /* more kinds than fit scroll sideways; the padding keeps the focus ring from being clipped */
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: var(--s1);
+  margin: calc(-1 * var(--s1));
+}
+.suggest-tabs::-webkit-scrollbar {
+  display: none;
+}
+.suggest-arrows {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+}
+.suggest-arrows .icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  background: none;
+}
+.suggestions {
+  display: flex;
+  gap: var(--s3);
+  margin-top: var(--s3);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  /* room for the cards' focus ring, which the scroller would otherwise clip */
+  padding: var(--s1);
+  margin-left: calc(-1 * var(--s1));
+  margin-right: calc(-1 * var(--s1));
+  scroll-padding-left: var(--s1);
+}
+.suggestions::-webkit-scrollbar {
+  display: none;
+}
+.suggestions > li {
+  flex: none;
+  /* three cards across, less the two gaps between them */
+  width: calc((100% - 2 * var(--s3)) / 3);
+  min-width: 208px;
+  scroll-snap-align: start;
 }
 .suggestion {
   display: flex;
@@ -926,6 +974,7 @@ th {
   gap: var(--s1);
   width: 100%;
   height: 100%;
+  min-height: 128px;
   padding: var(--s4);
   border: 1px solid var(--border);
   border-radius: var(--r-card);
@@ -942,7 +991,7 @@ th {
   color: var(--text-2);
   font-size: var(--t-footnote);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -1379,9 +1428,15 @@ th {
   .empty-sub {
     font-size: var(--t-body);
   }
-  .suggestions {
-    grid-template-columns: minmax(0, 1fr);
+  .suggest-bar {
     margin-top: var(--s6);
+  }
+  /* on a phone the row is swiped; the next card shows at the edge to say there is more */
+  .suggest-arrows {
+    display: none;
+  }
+  .suggestions > li {
+    width: 78%;
   }
   .model {
     max-width: 120px;
