@@ -32,12 +32,14 @@ import {
   transcribe,
   type VideoShape,
 } from './media-lib'
+import { estimate, pricesFrom, readPlan } from './pricing'
 
 const ROOT = process.cwd()
 const VIDEO_MODEL = process.env.HEYOFFICE_VIDEO_MODEL || 'seedance-2.0-fast'
 // the model for people on camera: it accepts a start image of a realistic person and matches lips to a quoted line
 const PRESENTER_MODEL = process.env.HEYOFFICE_PRESENTER_VIDEO_MODEL || 'muse-video-2'
 const SPEECH_MODEL = process.env.HEYOFFICE_SPEECH_MODEL || 'kokoro-82m'
+const IMAGE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
 const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
 const DEFAULT_VOICE = process.env.HEYOFFICE_VOICE || 'af_heart'
 const MIN_SECONDS = 4
@@ -53,6 +55,7 @@ const INSTRUCTIONS = [
   'When some calls of a batch fail and others succeed, the successful results stand: remake only what failed. A clip the video model refuses (a person in the start image on the standard model, sound it flags) will be refused again unchanged, so change the model, the still or the prompt before retrying.',
   'Write the narration for the picture\'s length: spoken English runs about 2.5 words a second. assemble_video cuts sound that runs past the last clip, and its result tells you the lengths, so a mismatch is yours to fix by trimming the script or adding a shot.',
   'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; listen returns the words spoken.',
+  'Video is the costly part of this work: a clip is charged by the second and a finished video is usually several clips plus remakes. So when a request will take more than two clips, show the person the plan with the figure from estimate_cost and wait for their go-ahead before making stills or clips. Skip the wait when they have already said to go ahead without checking, and for a single short clip, where asking costs more of their time than the clip does.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds at 720p; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
 ].join('\n')
 
@@ -117,6 +120,33 @@ const TOOLS = [
       },
       required: ['video'],
     },
+  },
+  {
+    name: 'estimate_cost',
+    description:
+      'Work out what a planned video will cost before making it, from the current prices: give the clips you plan (seconds and model for each), how many stills, and the length of the narration. Makes nothing and costs nothing. Returns the lines to show the person.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clips: {
+          type: 'array',
+          maxItems: MAX_CLIPS,
+          items: {
+            type: 'object',
+            properties: {
+              seconds: { type: 'integer', minimum: MIN_SECONDS, maximum: MAX_SECONDS },
+              model: { type: 'string', enum: ['standard', 'presenter'], description: 'standard (default), or presenter for a person on camera' },
+            },
+            required: ['seconds'],
+          },
+          description: 'One entry for each clip in the plan',
+        },
+        stills: { type: 'integer', minimum: 0, description: 'How many still images the plan makes or edits, reference stills included' },
+        narration_characters: { type: 'integer', minimum: 0, description: 'Length of the voiceover script in characters; 0 when the people in the clips speak' },
+      },
+      required: ['clips'],
+    },
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'view_video',
@@ -204,6 +234,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         info,
         Number(args.frames) || 4,
       )
+    }
+
+    if (name === 'estimate_cost') {
+      const key = gatewayKey()
+      if (!key) return fail('Prices are not available: the gateway key is not set on the server.')
+      const plan = readPlan(args, MIN_SECONDS, MAX_SECONDS, MAX_CLIPS)
+      if (!plan.clips.length && !plan.stills && !plan.narrationCharacters) return fail('clips is required: one entry for each planned clip')
+      const res = await fetch(`${GATEWAY_URL}/model/info`, {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: extra.signal ? AbortSignal.any([extra.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+      })
+      if (!res.ok) return fail(`The price list could not be read (HTTP ${res.status}). Tell the person the cost is not known rather than guessing a figure.`)
+      const prices = pricesFrom(await res.json(), {
+        video: { standard: VIDEO_MODEL, presenter: PRESENTER_MODEL },
+        image: IMAGE_MODEL,
+        speech: SPEECH_MODEL,
+      })
+      return say(estimate(prices, plan).text)
     }
 
     if (name === 'generate_video') {

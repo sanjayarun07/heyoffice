@@ -13,6 +13,7 @@ import {
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { awaitsGoAhead, GO_AHEAD } from './plan'
 import { api, baseName, extOf, formatSize, isAudio, isPicture, isVideo, type FileRef, type Step, type UiMessage } from './api'
 
 const REMARK = [remarkGfm]
@@ -202,6 +203,7 @@ const SLOW_STEPS: Array<[RegExp, string]> = [
   [/(assemble_video|add_captions)$/, 'Joining and captioning a video takes up to a minute.'],
   [/(generate_image|edit_image)$/, 'An image usually takes about 20 seconds; upscaling, cutting out and try-on take about a minute.'],
   [/^delegate$/, 'A worker agent is doing this piece on its own. It can take a few minutes.'],
+  [/estimate_cost$/, 'Working out what this plan will cost.'],
   [/^review$/, 'A reviewer is checking the finished work. This usually takes under a minute.'],
 ]
 
@@ -372,6 +374,7 @@ export function MessageList({
   onPreview,
   onTag,
   taggedPaths,
+  onReply,
 }: {
   conversationId: string
   messages: UiMessage[]
@@ -380,6 +383,8 @@ export function MessageList({
   onPreview: (file: FileRef) => void
   onTag: (file: FileRef) => void
   taggedPaths: Set<string>
+  /** sends a short reply for the person, such as the go-ahead for a plan */
+  onReply: (text: string) => void
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -401,6 +406,7 @@ export function MessageList({
   }
 
   const lastId = messages[messages.length - 1]?.id
+  const planWaits = !running && !loading && awaitsGoAhead(messages[messages.length - 1])
   return (
     <div
       className="scroller"
@@ -425,6 +431,14 @@ export function MessageList({
             taggedPaths={taggedPaths}
           />
         ))}
+        {planWaits && (
+          <div className="plan-actions">
+            <button className="btn-wide primary plan-go" onClick={() => onReply(GO_AHEAD)}>
+              Go ahead
+            </button>
+            <span className="plan-hint">or type what to change</span>
+          </div>
+        )}
       </div>
     </div>
   )

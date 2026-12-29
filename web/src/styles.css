@@ -1936,3 +1936,20 @@ th {
 .tool-run {
   width: min(560px, calc(100vw - var(--s6)));
 }
+
+/* ---------- a plan waiting for a yes ---------- */
+.plan-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-top: var(--s3);
+}
+.plan-go {
+  width: auto;
+  padding: 0 var(--s6);
+}
+.plan-hint {
+  color: var(--text-2);
+  font-size: var(--t-footnote);
+}

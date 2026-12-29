@@ -187,6 +187,15 @@ reviewer agent with the `review` tool.
 - **Recreate** puts the example's request in the message box, switches on the tool groups it needs, and leaves it for the person to edit and send. Sending starts an ordinary chat, so everything a chat does (attaching a product photo, the playbooks, review, follow-up edits) applies.
 - Opening a card shows the full image set, video or audio with the request beside it.
 
+## Plan and price before video
+
+Video is charged by the second, so a video of more than two clips starts with a plan the person approves:
+the brief and shot list, a cost estimate, and up to three questions with the default for each. The estimate
+comes from the media tools' `estimate_cost`, which reads the gateway's current prices for the video, image
+and speech models in use and adds the plan up; it makes nothing and never guesses a missing price. Under
+such a reply the app shows a **Go ahead** button, which sends "Go ahead." A person who already said to go
+ahead without checking is not asked.
+
 ## Tools
 
 The **Tools** page (`#/tools`) holds one-step jobs for a picture the person already has: product shot,

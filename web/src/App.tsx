@@ -469,6 +469,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     }
   }, [])
 
+  const reply = useCallback((text: string) => void send(text, []), [send])
+
   /** a tool from the Tools page: the pictures go into a new chat and the request is sent with them */
   const runTool = useCallback(
     async (request: string, files: File[]): Promise<boolean> => {
@@ -542,6 +544,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             onPreview={openPreview}
             onTag={toggleTag}
             taggedPaths={taggedPaths}
+            onReply={reply}
           />
         )}
 
