@@ -49,6 +49,7 @@ Ask for all the clips together so they run at the same time, each with shape por
 
 - A shot with the creator in it uses the presenter model, starting from its still. For a speaking shot the prompt says who speaks, gives the line in double quotes, and repeats the voice line from the brief word for word: each clip's voice is made fresh, and the same description is what keeps it the same person. Add "handheld phone footage, slight natural movement".
 - A shot of the product alone (no person) uses the standard model, starting from its still, with the motion described and "no speech" for its sound.
+- The presenter model has one size, so creator shots are made once at full size. A product-alone shot can be made as a draft and then finished with finish_video, which is cheaper and sharper.
 
 Look at each clip's frame strip. Remake a clip where the person changed, the product changed shape or its label turned to nonsense, or a hand broke. The frames show the picture only: use listen on a speaking clip when you need to know what was said.
 

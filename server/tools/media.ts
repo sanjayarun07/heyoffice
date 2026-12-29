@@ -8,12 +8,14 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { GATEWAY_URL, gatewayKey } from '../config'
 import { alignScript, chunkCaptions, type CaptionPosition } from './captions-lib'
 import { loadImage, resolveInside, stemFrom } from './images-lib'
 import {
   AUDIO_DIR,
+  DRAFT_SHAPES,
+  FINISHED_SHAPES,
   MAX_CAPTIONS,
   MAX_CLIPS,
   VIDEO_DIR,
@@ -28,16 +30,24 @@ import {
   generateVideo,
   probe,
   readRecords,
+  shapeOf,
   record,
   transcribe,
   type VideoShape,
 } from './media-lib'
-import { estimate, pricesFrom, readPlan } from './pricing'
+import { CLIP_MODELS, estimate, pricesFrom, readPlan } from './pricing'
 
 const ROOT = process.cwd()
 const VIDEO_MODEL = process.env.HEYOFFICE_VIDEO_MODEL || 'seedance-2.0-fast'
 // the model for people on camera: it accepts a start image of a realistic person and matches lips to a quoted line
 const PRESENTER_MODEL = process.env.HEYOFFICE_PRESENTER_VIDEO_MODEL || 'muse-video-2'
+// the stronger and dearer model, for a shot the standard one cannot get right
+const PREMIUM_MODEL = process.env.HEYOFFICE_PREMIUM_VIDEO_MODEL || 'seedance-2.5'
+// turns a chosen clip into its 1080p final without making it again
+const FINISH_MODEL = process.env.HEYOFFICE_FINISH_VIDEO_MODEL || 'video-upscaler'
+const MAX_TAKES = 3
+// a clip is sent to the finishing model in one request
+const MAX_FINISH_BYTES = 40 * 1024 * 1024
 const SPEECH_MODEL = process.env.HEYOFFICE_SPEECH_MODEL || 'kokoro-82m'
 const IMAGE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
 const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
@@ -51,12 +61,13 @@ const INSTRUCTIONS = [
   `These tools make video. generate_video makes one clip of ${MIN_SECONDS} to ${MAX_SECONDS} seconds from a description, optionally starting from a still image; generate_speech makes a voiceover; assemble_video joins clips in order and lays a voiceover and music over them; add_captions writes the spoken words on the picture; listen tells you what is said in a clip or video; view_video shows you frames of any video; list_media lists what this chat has made. Results are saved in this chat's files under ${VIDEO_DIR}/ and ${AUDIO_DIR}/ and the person sees a player for each.`,
   'Each clip takes one to three minutes and is billed per second, and is made by a model that sees only its own prompt and start image. A clip started from a still image keeps what the image shows far better than a description does.',
   'Independent tool calls made in the same step run at the same time, up to four. Ask for all the shots of a production together rather than one by one: six clips then take about as long as two.',
-  'generate_video has two models. "standard" is for scenes, products and places; it refuses a start image that looks like a real person. "presenter" is for a person on camera: it accepts a realistic person as the start image, and when the prompt gives a line in double quotes with who says it, the person speaks that line with matching lips and the clip carries their voice. A voice is made new for each clip, so describe it in the same words in every clip of one person.',
+  'generate_video has three models. "standard" is for scenes, products and places; it refuses a start image that looks like a real person. "premium" does the same job better at about twice the price: use it for a shot standard has failed at, not by default. "presenter" is for a person on camera: it accepts a realistic person as the start image, and when the prompt gives a line in double quotes with who says it, the person speaks that line with matching lips and the clip carries their voice. A voice is made new for each clip, so describe it in the same words in every clip of one person.',
   'When some calls of a batch fail and others succeed, the successful results stand: remake only what failed. A clip the video model refuses (a person in the start image on the standard model, sound it flags) will be refused again unchanged, so change the model, the still or the prompt before retrying.',
   'Write the narration for the picture\'s length: spoken English runs about 2.5 words a second. assemble_video cuts sound that runs past the last clip, and its result tells you the lengths, so a mismatch is yours to fix by trimming the script or adding a shot.',
   'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; listen returns the words spoken.',
   'Video is the costly part of this work: a clip is charged by the second and a finished video is usually several clips plus remakes. So when a request will take more than two clips, show the person the plan with the figure from estimate_cost and wait for their go-ahead before making stills or clips. Skip the wait when they have already said to go ahead without checking, and for a single short clip, where asking costs more of their time than the clip does.',
-  `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds at 720p; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
+  'The cheap way to a good clip is draft, then finish. quality "draft" makes the clip at 480p for about half the price, which is enough to see whether the shot worked: subject, motion, text. Remake a failed shot as another draft. Then finish_video turns each draft you keep into its 1080p final, the same take made sharper, for a small fraction of the clip\'s price. A drafted and finished clip costs less than one made at standard size and is sharper, so draft first whenever the shot uses the standard or premium model. It takes a minute or two longer. takes makes several versions of one shot at once, each charged: worth it for the shot the video depends on, or when the person wants to choose.',
+  `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
 ].join('\n')
 
 const TOOLS = [
@@ -71,10 +82,25 @@ const TOOLS = [
         start_image: { type: 'string', description: 'Path of an image in this chat to use as the first frame. The clip takes its look from it, and its shape too unless shape is given, in which case the image is cropped from its centre to that shape.' },
         seconds: { type: 'integer', minimum: MIN_SECONDS, maximum: MAX_SECONDS, description: `Length of the clip (default 5)` },
         shape: { type: 'string', enum: Object.keys(VIDEO_SHAPES), description: 'landscape (16:9, default), portrait (9:16) or square. Give the same shape on every shot of a video, including shots with a start image.' },
-        model: { type: 'string', enum: ['standard', 'presenter'], description: 'standard (default) for scenes and products. presenter for a person on camera, speaking or not: needed whenever the start image shows a realistic person.' },
+        model: { type: 'string', enum: CLIP_MODELS, description: 'standard (default) for scenes and products. premium for a shot standard cannot get right: stronger, and about twice the price. presenter for a person on camera, speaking or not: needed whenever the start image shows a realistic person.' },
+        quality: { type: 'string', enum: ['draft', 'standard'], description: 'draft makes the clip small (480p) at about half the price, to judge the shot before paying for it at full size; finish_video then turns the draft you keep into the 1080p final. standard (default) is 720p. The presenter model has no draft size.' },
+        takes: { type: 'integer', minimum: 1, maximum: MAX_TAKES, description: `How many versions to make at once (default 1), each charged. Use more than one when the shot matters and may come out differently each time, then keep the best.` },
         file_name: { type: 'string', description: 'A short name without extension, such as "shot-1-door-opens"' },
       },
       required: ['prompt'],
+    },
+  },
+  {
+    name: 'finish_video',
+    description:
+      'Turn a clip you are keeping into its 1080p final: the same take, sharper, without making it again. Made for draft clips; takes one to two minutes and costs a small fraction of making the clip. Returns the saved path and a strip of frames.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        video: { type: 'string', description: 'Path of the clip in this chat to finish' },
+        file_name: { type: 'string', description: 'A short name for the result, without extension. By default the clip\'s name with "-final".' },
+      },
+      required: ['video'],
     },
   },
   {
@@ -135,12 +161,15 @@ const TOOLS = [
             type: 'object',
             properties: {
               seconds: { type: 'integer', minimum: MIN_SECONDS, maximum: MAX_SECONDS },
-              model: { type: 'string', enum: ['standard', 'presenter'], description: 'standard (default), or presenter for a person on camera' },
+              model: { type: 'string', enum: CLIP_MODELS, description: 'standard (default), premium, or presenter for a person on camera' },
+              quality: { type: 'string', enum: ['draft', 'standard'], description: 'draft or standard (default)' },
+              takes: { type: 'integer', minimum: 1, maximum: MAX_TAKES, description: 'Versions made of this clip (default 1)' },
             },
             required: ['seconds'],
           },
           description: 'One entry for each clip in the plan',
         },
+        finish_seconds: { type: 'integer', minimum: 0, description: 'Total seconds of the clips you will finish at 1080p with finish_video: one take of each drafted shot' },
         stills: { type: 'integer', minimum: 0, description: 'How many still images the plan makes or edits, reference stills included' },
         narration_characters: { type: 'integer', minimum: 0, description: 'Length of the voiceover script in characters; 0 when the people in the clips speak' },
       },
@@ -239,17 +268,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (name === 'estimate_cost') {
       const key = gatewayKey()
       if (!key) return fail('Prices are not available: the gateway key is not set on the server.')
-      const plan = readPlan(args, MIN_SECONDS, MAX_SECONDS, MAX_CLIPS)
-      if (!plan.clips.length && !plan.stills && !plan.narrationCharacters) return fail('clips is required: one entry for each planned clip')
+      const plan = readPlan(args, MIN_SECONDS, MAX_SECONDS, MAX_CLIPS, MAX_TAKES)
+      if (!plan.clips.length && !plan.stills && !plan.narrationCharacters && !plan.finishSeconds) return fail('clips is required: one entry for each planned clip')
       const res = await fetch(`${GATEWAY_URL}/model/info`, {
         headers: { Authorization: `Bearer ${key}` },
         signal: extra.signal ? AbortSignal.any([extra.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
       })
       if (!res.ok) return fail(`The price list could not be read (HTTP ${res.status}). Tell the person the cost is not known rather than guessing a figure.`)
       const prices = pricesFrom(await res.json(), {
-        video: { standard: VIDEO_MODEL, presenter: PRESENTER_MODEL },
+        video: { standard: VIDEO_MODEL, presenter: PRESENTER_MODEL, premium: PREMIUM_MODEL },
         image: IMAGE_MODEL,
         speech: SPEECH_MODEL,
+        finish: FINISH_MODEL,
       })
       return say(estimate(prices, plan).text)
     }
@@ -267,32 +297,74 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       // first: a square product photo would otherwise give a square clip inside a tall video.
       if (startImage && str(args.shape) in VIDEO_SHAPES)
         startImage = { bytes: await fitToFrame(startImage.bytes, VIDEO_SHAPES[shape], extra.signal), mimeType: 'image/jpeg', ext: 'jpg' }
+      const model = str(args.model) === 'presenter' ? 'presenter' : str(args.model) === 'premium' ? 'premium' : 'standard'
+      // the presenter model has one size, so a draft of it would be a full-price clip under another name
+      const draft = str(args.quality) === 'draft' && model !== 'presenter'
+      const takes = Math.min(MAX_TAKES, Math.max(1, Math.round(Number(args.takes) || 1)))
+      const request = {
+        gateway: GATEWAY_URL,
+        key,
+        model: model === 'presenter' ? PRESENTER_MODEL : model === 'premium' ? PREMIUM_MODEL : VIDEO_MODEL,
+        prompt,
+        seconds,
+        size: (draft ? DRAFT_SHAPES : VIDEO_SHAPES)[shape],
+        startImage,
+        signal: extra.signal,
+      }
+      const stem = stemFrom(args.file_name, prompt)
+      const save = async (bytes: Buffer, name: string) => {
+        const target = await claim(ROOT, VIDEO_DIR, name, 'mp4')
+        await fill(target, (tmp) => writeFile(tmp, bytes))
+        const info = await probe(target.abs)
+        await record(ROOT, { path: target.rel, how: 'video', prompt, sources: startPath ? [startPath] : undefined, seconds: info.seconds, at: Date.now() })
+        const note = `Saved as ${target.rel}: ${clock(info.seconds)}, ${info.width}x${info.height}${draft ? ' (draft)' : ''}, ${info.hasAudio ? 'with sound' : 'silent'}`
+        return withFrames(note, target.abs, info)
+      }
+      if (takes === 1) return save(await generateVideo(request), stem)
+
+      // every take is its own job: the ones that succeed are kept even when another fails
+      const made = await Promise.allSettled(Array.from({ length: takes }, () => generateVideo(request)))
+      const content: Content[] = []
+      const failed: string[] = []
+      for (const [i, take] of made.entries()) {
+        if (take.status === 'rejected') failed.push(`take ${i + 1}: ${(take.reason as Error).message}`)
+        else content.push(...(await save(take.value, `${stem}-take${i + 1}`)).content)
+      }
+      if (!content.length) return fail(`None of the ${takes} takes was made. ${failed.join(' | ')}`)
+      if (failed.length) content.push({ type: 'text', text: `Not made: ${failed.join(' | ')}` })
+      content.push({ type: 'text', text: 'Keep the take that fits the shot best; the others stay in the chat and cost nothing more.' })
+      return { content }
+    }
+
+    if (name === 'finish_video') {
+      const path = str(args.video)
+      if (!path) return fail('video is required: the path of the clip to finish')
+      const key = gatewayKey()
+      if (!key) return fail('Video is not available: the gateway key is not set on the server.')
+      const abs = await resolveInside(ROOT, path)
+      const info = await probe(abs)
+      if (!info.hasVideo || !info.width || !info.height) return fail(`${path} is not a video clip`)
+      if (Math.min(info.width, info.height) >= 1080) return fail(`${path} is already ${info.width}x${info.height}; there is nothing to finish`)
+      const source = await readFile(abs)
+      if (source.length > MAX_FINISH_BYTES) return fail(`${path} is larger than ${MAX_FINISH_BYTES / 1048576} MB; finish the clips before assembling them, one at a time`)
       const bytes = await generateVideo({
         gateway: GATEWAY_URL,
         key,
-        model: str(args.model) === 'presenter' ? PRESENTER_MODEL : VIDEO_MODEL,
-        prompt,
-        seconds,
-        size: VIDEO_SHAPES[shape],
-        startImage,
+        model: FINISH_MODEL,
+        prompt: 'Upscale this video',
+        seconds: Math.max(1, Math.round(info.seconds)),
+        size: FINISHED_SHAPES[shapeOf(info.width, info.height)],
+        startImage: { bytes: source, mimeType: 'video/mp4', ext: 'mp4' },
         signal: extra.signal,
       })
-      const target = await claim(ROOT, VIDEO_DIR, stemFrom(args.file_name, prompt), 'mp4')
+      const from = path.replace(/^.*\//, '').replace(/\.[A-Za-z0-9]+$/, '')
+      const target = await claim(ROOT, VIDEO_DIR, str(args.file_name) ? stemFrom(args.file_name, from) : `${from}-final`, 'mp4')
       await fill(target, (tmp) => writeFile(tmp, bytes))
-      const info = await probe(target.abs)
-      await record(ROOT, {
-        path: target.rel,
-        how: 'video',
-        prompt,
-        sources: startPath ? [startPath] : undefined,
-        seconds: info.seconds,
-        at: Date.now(),
-      })
-      return withFrames(
-        `Saved as ${target.rel}: ${clock(info.seconds)}, ${info.width}x${info.height}, ${info.hasAudio ? 'with sound' : 'silent'}`,
-        target.abs,
-        info,
-      )
+      const done = await probe(target.abs)
+      await record(ROOT, { path: target.rel, how: 'finished', prompt: `Finished at 1080p from ${path}`, sources: [path], seconds: done.seconds, at: Date.now() })
+      // the finishing model has kept the sound in every test; if one day it does not, the model is told
+      const sound = info.hasAudio && !done.hasAudio ? ' The result is silent: the source clip\'s sound was not carried over.' : ''
+      return withFrames(`Saved as ${target.rel}: ${clock(done.seconds)}, ${done.width}x${done.height}, from ${path}.${sound}`, target.abs, done)
     }
 
     if (name === 'generate_speech') {

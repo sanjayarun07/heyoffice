@@ -3,46 +3,59 @@ import { estimate, pricesFrom, readPlan } from '../server/tools/pricing'
 import { awaitsGoAhead } from '../web/src/plan'
 import type { UiMessage } from '../web/src/api'
 
-const MODELS = { video: { standard: 'vid', presenter: 'talk' }, image: 'img', speech: 'tts' }
+const MODELS = { video: { standard: 'vid', presenter: 'talk', premium: 'best' }, image: 'img', speech: 'tts', finish: 'up' }
 const INFO = {
   data: [
     { model_name: 'vid', model_info: {} },
     { model_name: 'vid', model_info: { output_cost_per_second_480p: 0.07, output_cost_per_second_720p: 0.16 } },
     { model_name: 'talk', model_info: { output_cost_per_second_720p: 0.08 } },
+    { model_name: 'best', model_info: { output_cost_per_second_480p: 0.13, output_cost_per_second_720p: 0.29 } },
+    { model_name: 'up', model_info: { output_cost_per_second_720p: 0.01, output_cost_per_second_1080p: 0.02 } },
     { model_name: 'img', model_info: { output_cost_per_image_token: 0.00006 } },
     { model_name: 'tts', model_info: { input_cost_per_character: 0.000001 } },
     { model_name: 'other', model_info: { output_cost_per_second_720p: 9 } },
   ],
 }
+const clip = (seconds: number, model: 'standard' | 'presenter' | 'premium' = 'standard', quality: 'draft' | 'standard' = 'standard', takes = 1) => ({
+  seconds,
+  model,
+  quality,
+  takes,
+})
 
 describe('cost estimate', () => {
-  it('reads our models\' prices from the gateway list', () => {
+  it("reads our models' prices from the gateway list", () => {
     const p = pricesFrom(INFO, MODELS)
-    expect(p.video).toEqual({ standard: 0.16, presenter: 0.08 })
+    expect(p.video.standard).toEqual({ draft: 0.07, standard: 0.16 })
+    expect(p.video.presenter).toEqual({ draft: null, standard: 0.08 })
+    expect(p.video.premium).toEqual({ draft: 0.13, standard: 0.29 })
+    expect(p.finish).toBe(0.02)
     expect(p.still).toBeCloseTo(0.0774, 4)
     expect(p.speech).toBe(0.000001)
     expect(pricesFrom({ data: [{ model_name: 'img', model_info: { output_cost_per_image: 0.02 } }] }, MODELS).still).toBe(0.02)
-    expect(pricesFrom('nonsense', MODELS)).toEqual({ video: { standard: null, presenter: null }, still: null, speech: null })
+    const none = pricesFrom('nonsense', MODELS)
+    expect(none.video.standard).toEqual({ draft: null, standard: null })
+    expect(none.finish).toBeNull()
+    expect(none.still).toBeNull()
   })
 
   it('cleans a plan to the clip limits', () => {
-    const plan = readPlan({ clips: [{ seconds: 2 }, { seconds: 99, model: 'presenter' }, {}, 'x'], stills: -3, narration_characters: '420' }, 4, 15, 3)
-    expect(plan.clips).toEqual([
-      { seconds: 4, model: 'standard' },
-      { seconds: 15, model: 'presenter' },
-      { seconds: 5, model: 'standard' },
-    ])
+    const plan = readPlan(
+      { clips: [{ seconds: 2 }, { seconds: 99, model: 'presenter', takes: 9 }, { quality: 'draft', model: 'premium', takes: 2 }, 'x'], stills: -3, narration_characters: '420', finish_seconds: 12.4 },
+      4,
+      15,
+      3,
+    )
+    expect(plan.clips).toEqual([clip(4), clip(15, 'presenter', 'standard', 3), clip(5, 'premium', 'draft', 2)])
     expect(plan.stills).toBe(0)
     expect(plan.narrationCharacters).toBe(420)
+    expect(plan.finishSeconds).toBe(12)
   })
 
   it('adds the plan up and shows each line', () => {
     const out = estimate(pricesFrom(INFO, MODELS), {
-      clips: [
-        { seconds: 6, model: 'standard' },
-        { seconds: 4, model: 'standard' },
-        { seconds: 8, model: 'presenter' },
-      ],
+      clips: [clip(6), clip(4), clip(8, 'presenter')],
+      finishSeconds: 0,
       stills: 4,
       narrationCharacters: 400,
     })
@@ -55,13 +68,32 @@ describe('cost estimate', () => {
     expect(out.text).toContain('Total: about $2.55')
   })
 
+  it('prices drafts, extra takes and finishing', () => {
+    const out = estimate(pricesFrom(INFO, MODELS), {
+      clips: [clip(5, 'standard', 'draft'), clip(5, 'standard', 'draft', 3), clip(5, 'premium', 'draft')],
+      finishSeconds: 15,
+      stills: 0,
+      narrationCharacters: 0,
+    })
+    expect(out.text).toContain('- 4 draft clips (2 shots with extra takes), 20 s of video at $0.070 a second: $1.40')
+    expect(out.text).toContain('- 1 draft premium clip, 5 s of video at $0.13 a second: $0.65')
+    expect(out.text).toContain('- finishing 15 s at 1080p at $0.020 a second: $0.30')
+    expect(out.total).toBeCloseTo(1.4 + 0.65 + 0.3, 4)
+    // drafting and finishing a shot costs less than making it at standard size
+    const drafted = estimate(pricesFrom(INFO, MODELS), { clips: [clip(5, 'standard', 'draft')], finishSeconds: 5, stills: 0, narrationCharacters: 0 })
+    const direct = estimate(pricesFrom(INFO, MODELS), { clips: [clip(5)], finishSeconds: 0, stills: 0, narrationCharacters: 0 })
+    expect(drafted.total!).toBeLessThan(direct.total!)
+  })
+
   it('says "at least" when a price is missing and never invents one', () => {
     const prices = pricesFrom({ data: [{ model_name: 'vid', model_info: { output_cost_per_second_720p: 0.16 } }] }, MODELS)
-    const out = estimate(prices, { clips: [{ seconds: 5, model: 'standard' }, { seconds: 5, model: 'presenter' }], stills: 2, narrationCharacters: 0 })
+    const out = estimate(prices, { clips: [clip(5), clip(5, 'presenter'), clip(5, 'standard', 'draft')], finishSeconds: 5, stills: 2, narrationCharacters: 0 })
     expect(out.complete).toBe(false)
     expect(out.text).toContain('Total: at least $0.80')
     expect(out.text).toMatch(/1 presenter clip, 5 s of video: the gateway publishes no price/)
-    const none = estimate(pricesFrom({}, MODELS), { clips: [{ seconds: 5, model: 'standard' }], stills: 0, narrationCharacters: 0 })
+    expect(out.text).toMatch(/1 draft clip, 5 s of video: the gateway publishes no price/)
+    expect(out.text).toMatch(/finishing 5 s at 1080p: the gateway publishes no price/)
+    const none = estimate(pricesFrom({}, MODELS), { clips: [clip(5)], finishSeconds: 0, stills: 0, narrationCharacters: 0 })
     expect(none.total).toBeNull()
     expect(none.text).toContain('Total: not known')
   })

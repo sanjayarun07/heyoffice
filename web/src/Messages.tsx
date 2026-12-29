@@ -203,6 +203,7 @@ const SLOW_STEPS: Array<[RegExp, string]> = [
   [/(assemble_video|add_captions)$/, 'Joining and captioning a video takes up to a minute.'],
   [/(generate_image|edit_image)$/, 'An image usually takes about 20 seconds; upscaling, cutting out and try-on take about a minute.'],
   [/^delegate$/, 'A worker agent is doing this piece on its own. It can take a few minutes.'],
+  [/finish_video$/, 'Finishing a clip at full size takes one to two minutes.'],
   [/estimate_cost$/, 'Working out what this plan will cost.'],
   [/^review$/, 'A reviewer is checking the finished work. This usually takes under a minute.'],
 ]

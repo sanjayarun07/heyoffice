@@ -36,15 +36,19 @@ Look at every still before making its clip. What to catch here, because it is fa
 - anything that reads as a real, recognisable person in close-up: the video model refuses such start images, so prefer hands, backs, silhouettes or clearly illustrated people when a face is not the point
 - the wrong shape: every shot of one video uses the same shape
 
-## 3. Clips, in one step
+## 3. Clips: draft, check, finish
 
-Ask for all the clips in a single step so they run at the same time. Describe motion and camera in the prompt; the still already carries the look.
+Ask for all the clips in a single step so they run at the same time, each with quality "draft". Describe motion and camera in the prompt; the still already carries the look. A draft is small and about half the price, and it shows everything that decides whether a shot worked.
+
+Look at the frame strip of each draft. Remake as another draft any clip whose subject changed, whose text turned to nonsense, or whose motion broke. For the one shot the video depends on (usually the product or the last frame), ask for two takes and keep the better.
+
+Then finish the drafts you are keeping, all in one step, with finish_video: each comes back as the same take at 1080p. Assemble from the finished files, not the drafts. A finished clip keeps the sound of its draft.
+
+When you call estimate_cost for the brief, describe the plan this way: each clip as a draft, the extra take where you plan one, and finish_seconds as the total length of the shots.
 
 A video of five or more shots, or one where each shot needs its own reference work, splits well into scenes handed to workers with the video-scene skill: give each the look paragraph, the reference stills, its shots and the exact file names.
 
 When some clips of a batch fail, keep the ones that succeeded and remake only the failures. A refusal comes back unchanged for an unchanged request, so change the still or the prompt first: for a "real person" refusal, edit the still; for a sound or copyright refusal, describe the ambient sound you want or ask for none.
-
-Look at the frame strip of each clip. Remake a clip whose subject changed, whose text turned to nonsense, or whose motion broke.
 
 ## 4. Voice and assembly
 

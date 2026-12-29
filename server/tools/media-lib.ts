@@ -17,6 +17,16 @@ export const VIDEO_SHAPES = {
   square: '720x720',
 } as const
 export type VideoShape = keyof typeof VIDEO_SHAPES
+/** draft size: about half the price a second, for trying a shot before paying for it at full size */
+export const DRAFT_SHAPES: Record<VideoShape, string> = { landscape: '854x480', portrait: '480x854', square: '480x480' }
+/** the size a chosen clip is finished at */
+export const FINISHED_SHAPES: Record<VideoShape, string> = { landscape: '1920x1080', portrait: '1080x1920', square: '1080x1080' }
+
+/** The shape a picture of this width and height is closest to. */
+export function shapeOf(width: number, height: number): VideoShape {
+  const ratio = width / height
+  return ratio > 1.2 ? 'landscape' : ratio < 0.84 ? 'portrait' : 'square'
+}
 
 // ---------- ffmpeg ----------
 
@@ -175,7 +185,7 @@ export async function fill(target: { abs: string }, produce: (tmp: string) => Pr
 
 export interface MediaRecord {
   path: string
-  how: 'video' | 'speech' | 'assembled' | 'captioned'
+  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished'
   prompt: string
   sources?: string[]
   seconds: number
@@ -243,7 +253,7 @@ export interface VideoRequest {
   prompt: string
   seconds: number
   size: string
-  /** the first frame, for image-to-video */
+  /** the first frame, for image-to-video; for the finishing model, the clip to finish */
   startImage?: { bytes: Buffer; mimeType: string; ext: string }
   signal?: AbortSignal
 }

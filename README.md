@@ -196,6 +196,16 @@ and speech models in use and adds the plan up; it makes nothing and never guesse
 such a reply the app shows a **Go ahead** button, which sends "Go ahead." A person who already said to go
 ahead without checking is not asked.
 
+## Drafts, takes and finishing
+
+A clip can be made as a **draft** (480p, about half the price a second) to judge the shot, and the draft that
+is kept is then **finished** at 1080p by `finish_video`: the same take made sharper, for about two cents a
+second. Drafted and finished, a clip costs less than one made at 720p and comes out sharper. `takes` makes up
+to three versions of one shot at once, each charged, and `model: "premium"` uses a stronger and dearer video
+model for a shot the standard one cannot get right. `estimate_cost` prices all of these. The models are set
+with `HEYOFFICE_PREMIUM_VIDEO_MODEL` (default `seedance-2.5`) and `HEYOFFICE_FINISH_VIDEO_MODEL` (default
+`video-upscaler`). The presenter model has one size, so it has no draft.
+
 ## Tools
 
 The **Tools** page (`#/tools`) holds one-step jobs for a picture the person already has: product shot,
