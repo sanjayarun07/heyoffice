@@ -766,8 +766,12 @@ th {
   background: var(--hover);
 }
 
-/* phone: the tools take one row, the model and send button the next */
-@media (max-width: 479px) {
+/*
+ * A narrow message box: the tools take the first row (two, if they must), the model and send button the next.
+ * Measured on the box itself, not the window: with the preview panel open the chat column is as narrow on a
+ * laptop as it is on a phone.
+ */
+@container composer (max-width: 559px) {
   .composer-bar {
     flex-wrap: wrap;
     row-gap: var(--s2);
@@ -1057,6 +1061,8 @@ th {
   padding: 0 var(--s6) max(var(--s3), env(safe-area-inset-bottom));
 }
 .composer {
+  /* the bar's layout follows this box's width: see @container composer */
+  container: composer / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--s2);
