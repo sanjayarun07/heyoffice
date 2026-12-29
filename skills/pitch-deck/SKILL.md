@@ -11,4 +11,6 @@ A deck that argues for something works when a reader who sees only the slide tit
 3. One look throughout: the same fonts, colours, margins and title position on every slide, with every text style given an explicit font.
 4. Render the slides and look at them before replying. Fix text that overflows its box, is too small to read, or renders blank.
 
+Before replying, give the deck to the reviewer (the review tool) with the person's request, every fact they supplied and the outline you settled on; a slide with overflowing text or a wrong figure is what it is there to catch. Fix what it rightly marks must-fix.
+
 In your reply, name the file, list anything marked as a placeholder, and mention what the person should check.

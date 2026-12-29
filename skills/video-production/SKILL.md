@@ -52,6 +52,10 @@ Assemble the clips in order with the narration. The assembly result states both 
 
 Watch the frames of the finished video once before replying.
 
-## 5. Reply
+## 5. Review
+
+Give the finished video to the reviewer (the review tool) with the person's request, the approved brief and the narration script. It watches the frames and listens to the sound, which you have only seen in pieces. Remake what it rightly marks must-fix: usually one clip and a new assembly, not the whole video.
+
+## 6. Reply
 
 Say what the video is and how long, name the final file, and mention anything that differs from the approved brief or that you could not get right. The person sees a player for the file, so there is no need to list every intermediate clip.

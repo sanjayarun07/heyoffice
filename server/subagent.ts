@@ -10,6 +10,91 @@ export const MAX_WORKERS = 4
 const MAX_REPORT = 6000
 
 export const DELEGATE = 'delegate'
+export const REVIEW = 'review'
+/** a review looks at a handful of files; one that needs more rounds than this was given too much at once */
+export const MAX_REVIEW_ROUNDS = 14
+const MAX_REVIEW_FILES = 20
+
+export function reviewTool(): ToolDef {
+  return {
+    type: 'function',
+    function: {
+      name: REVIEW,
+      description:
+        'Give finished work to a reviewer agent before the person sees it. The reviewer has not seen this conversation or how the work was made; it opens the files itself with the tools that only look (read, render, view, listen), checks them against what was asked, and returns a verdict with findings. It changes nothing.',
+      parameters: {
+        type: 'object',
+        properties: {
+          request: {
+            type: 'string',
+            description:
+              'What the person asked for and what was agreed since, as the reviewer\'s yardstick: their request in their own words, the facts they supplied (names, numbers, prices, claims), and the brief they approved. The reviewer sees nothing else, so leave out your opinion of the result.',
+          },
+          files: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: MAX_REVIEW_FILES,
+            description: 'Paths of the finished files to review: the deliverables, not every intermediate file',
+          },
+          sources: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: MAX_REVIEW_FILES,
+            description: 'Optional: paths of files the work had to stay true to, such as a product photo or a document the person attached',
+          },
+        },
+        required: ['request', 'files'],
+      },
+    },
+  }
+}
+
+/** What the lead agent is told about reviews, appended to its system prompt. */
+export const REVIEW_NOTES = [
+  'Review: the review tool hands finished files to a reviewer agent that did not watch them being made, so it sees what is in them and not what you meant to put there. That is the look you cannot give your own work. It is worth it for a deliverable that took several steps: a deck, a report, a video, a set of images, anything made from a skill. A one-line answer or a single small edit does not need it.',
+  'Call it once you believe the work is finished and before your final reply. Then check each finding against the file, since a reviewer can be wrong, fix the ones marked must-fix that hold up, and reply. Tell the person about anything it found that you left as it is. One review per deliverable is the rule; a second is for a remake that changed most of the work.',
+].join('\n')
+
+/** The first message a reviewer gets: the yardstick and the files, nothing of the maker's own view. */
+export function reviewBrief(args: Record<string, unknown>): string | undefined {
+  const request = typeof args.request === 'string' ? args.request.trim() : ''
+  const list = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, MAX_REVIEW_FILES) : []
+  const files = list(args.files)
+  if (!request || !files.length) return undefined
+  const sources = list(args.sources)
+  return [
+    `What was asked for:\n${request}`,
+    `Files to review:\n${files.map((f) => `- ${f}`).join('\n')}`,
+    ...(sources.length ? [`Files the work had to stay true to:\n${sources.map((f) => `- ${f}`).join('\n')}`] : []),
+  ].join('\n\n')
+}
+
+function reviewerPrompt(instructions: Array<{ label: string; text: string }>): string {
+  return [
+    'You are the reviewer in HeyOffice. Another agent made the files named in the first message for a person, and is about to hand them over. You are the last look before that. You did not see the work being made, which is the point: you report what is in the files, not what the maker believes is there.',
+    `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.`,
+    'Open every file named, with the tools you have. You have only the tools that look: reading documents and sheets, rendering pages and slides to pictures, viewing images and video frames, listening to the words in audio and video, and reading web pages to check a fact. A document is checked by reading it and rendering its pages; a deck by rendering every slide; a video by its frames and by what is said in it; an image by looking at it and reading every word in it.',
+    [
+      'Check the work against what was asked for:',
+      '- everything asked for is there, in the form asked for (kind of file, length, shape, number of slides or shots)',
+      '- names, numbers, prices, dates and quotes match what the person supplied, letter for letter',
+      '- nothing is stated as fact that the person did not supply and that you cannot confirm: an invented figure, claim, customer quote or result',
+      '- nothing is visibly broken: garbled or misspelled words in a picture, text running off a slide or over other text, an empty placeholder, a table with missing cells, speech cut off mid-sentence, a product or person that changes between shots',
+      '- where files the work had to stay true to are named, the work matches them',
+    ].join('\n'),
+    'A must-fix is something the person would send back: wrong, missing, broken or untrue. Taste is not a finding: do not report a colour, a wording or a layout you would have chosen differently when the one used does the job. A review that invents problems costs the person a remake as surely as one that misses them, so when a file is right, say so and move on.',
+    [
+      'End with your report, which is the only thing the maker reads from you:',
+      '- first line: "VERDICT: PASS" when there is no must-fix finding, otherwise "VERDICT: FIX"',
+      '- then the findings, numbered, each with: must-fix or minor; the file and where in it (page, slide, second); what is wrong; what you saw that shows it; what would put it right',
+      '- last, one line naming anything you could not check and why',
+    ].join('\n'),
+    `You cannot change files or ask questions. You have at most ${MAX_REVIEW_ROUNDS} model rounds, and each tool result is cut at ${MAX_TOOL_TEXT.toLocaleString('en-US')} characters, so look at several files in one step where you can.`,
+    ...instructions.map((i) => `Notes from the ${i.label} tool server (written for the maker; the tools that change files are not available to you):\n${i.text}`),
+  ].join('\n\n')
+}
 
 export function delegateTool(workerSkills: Skill[]): ToolDef {
   return {
@@ -110,6 +195,8 @@ export interface WorkerInput {
   toolset: Toolset
   /** a worker skill: the playbook for this kind of piece */
   skill?: Skill
+  /** reviewer: only the tools that look, its own instructions, fewer rounds */
+  role?: 'worker' | 'reviewer'
   signal: AbortSignal
   /** what the worker is doing right now, for the person watching */
   onProgress: (line: string) => void
@@ -123,6 +210,9 @@ export interface WorkerInput {
  */
 export async function runWorker(input: WorkerInput): Promise<{ report: string; ok: boolean }> {
   const { toolset, signal } = input
+  const reviewer = input.role === 'reviewer'
+  const who = reviewer ? 'reviewer' : 'worker'
+  const maxRounds = reviewer ? MAX_REVIEW_ROUNDS : MAX_WORKER_ROUNDS
   input.onProgress('waiting for a free worker')
   const release = await slot(signal)
   try {
@@ -132,16 +222,19 @@ export async function runWorker(input: WorkerInput): Promise<{ report: string; o
     try {
       end = await runLoop({
         model: input.model,
-        system: { role: 'system', content: workerPrompt(toolset.instructions, input.skill) },
+        system: { role: 'system', content: reviewer ? reviewerPrompt(toolset.instructions) : workerPrompt(toolset.instructions, input.skill) },
         messages: [{ role: 'user', content: input.brief }],
-        // workers do not delegate further: the lead holds the plan
-        tools: toolset.tools,
-        maxRounds: MAX_WORKER_ROUNDS,
+        // workers do not delegate further: the lead holds the plan. A reviewer gets only the tools that look.
+        tools: reviewer ? toolset.tools.filter((t) => toolset.readOnly(t.function.name)) : toolset.tools,
+        maxRounds,
         signal,
         complete: input.complete,
         isParallel: (name) => toolset.parallel(name),
         onCallReady: (call) => input.onProgress(describe(call.name, call.args)),
         execute: async (call) => {
+          // a model can name a tool it was not given; for a reviewer that must not change a file
+          if (reviewer && !toolset.readOnly(call.name))
+            return { text: `${call.name} is not available to a reviewer: it changes files. Report the problem instead.`, images: [], isError: true }
           const outcome = await toolset.call(call.name, call.args, signal)
           return {
             text: outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.'),
@@ -158,20 +251,24 @@ export async function runWorker(input: WorkerInput): Promise<{ report: string; o
       if (signal.aborted) throw err
       return {
         ok: false,
-        report: `The worker stopped after ${made} tool calls because the model request failed: ${(err as Error).message}. Files it had already saved are still in the folder.`,
+        report: reviewer
+          ? `The review did not finish: the model request failed after ${made} tool calls (${(err as Error).message}). Nothing was reviewed; the work is as you left it.`
+          : `The worker stopped after ${made} tool calls because the model request failed: ${(err as Error).message}. Files it had already saved are still in the folder.`,
       }
     }
     if (end.reason === 'rounds')
       return {
         ok: false,
-        report: `The worker used all ${MAX_WORKER_ROUNDS} of its model rounds (${made} tool calls) without finishing. Files it saved are in the folder; the piece may need to be split smaller.`,
+        report: reviewer
+          ? `The reviewer used all ${MAX_REVIEW_ROUNDS} of its model rounds without writing its report. Review fewer files at a time.`
+          : `The worker used all ${MAX_WORKER_ROUNDS} of its model rounds (${made} tool calls) without finishing. Files it saved are in the folder; the piece may need to be split smaller.`,
       }
     const report = end.text.trim()
     return {
       ok: true,
       report: report
         ? report.slice(0, MAX_REPORT)
-        : `The worker finished after ${made} tool calls without writing a report; check the folder for what it made.`,
+        : `The ${who} finished after ${made} tool calls without writing a report${reviewer ? '.' : '; check the folder for what it made.'}`,
     }
   } finally {
     release()

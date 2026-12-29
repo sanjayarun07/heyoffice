@@ -6,7 +6,7 @@ import { getToolset, type Toolset } from './mcp'
 import { findModel } from './models'
 import { diffFiles, saveConversation, scanFiles } from './store'
 import { loadSkills, skillNotes, skillsFor, USE_SKILL, useSkillTool } from './skills'
-import { DELEGATE, DELEGATE_NOTES, delegateTool, runWorker } from './subagent'
+import { DELEGATE, DELEGATE_NOTES, delegateTool, runWorker, REVIEW, REVIEW_NOTES, reviewBrief, reviewTool } from './subagent'
 import type { Conversation, FileRef, LlmMessage, Step, StreamEvent, UiMessage } from './types'
 
 
@@ -54,6 +54,10 @@ function systemPrompt(
 
 function stepLabel(name: string, args: Record<string, unknown>): string {
   if (name === USE_SKILL) return `Skill${typeof args.name === 'string' && args.name ? ` · ${args.name}` : ''}`
+  if (name === REVIEW) {
+    const n = Array.isArray(args.files) ? args.files.length : 0
+    return `Review${n ? ` · ${n} file${n === 1 ? '' : 's'}` : ''}`
+  }
   if (name === DELEGATE)
     return `Agent${typeof args.name === 'string' && args.name ? ` · ${args.name.slice(0, 60)}` : ''}`
   const pretty = name.replace(/^.*__/, '').replace(/_/g, ' ')
@@ -168,11 +172,11 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
   const leadSkills = skills.filter((s) => s.role === 'lead')
   const workerSkills = skills.filter((s) => s.role === 'worker')
   const tools = toolset.tools.length
-    ? [...toolset.tools, delegateTool(workerSkills), ...(leadSkills.length ? [useSkillTool(leadSkills)] : [])]
+    ? [...toolset.tools, delegateTool(workerSkills), reviewTool(), ...(leadSkills.length ? [useSkillTool(leadSkills)] : [])]
     : []
   const system = [
     systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable),
-    ...(tools.length ? [skillNotes(leadSkills, workerSkills), DELEGATE_NOTES] : []),
+    ...(tools.length ? [skillNotes(leadSkills, workerSkills), DELEGATE_NOTES, REVIEW_NOTES] : []),
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -259,13 +263,33 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
                 isError: true,
               }
         }
-        if (call.name !== DELEGATE) {
+        if (call.name !== DELEGATE && call.name !== REVIEW) {
           const outcome = await toolset.call(call.name, call.args, signal)
           return {
             text: outcome.text || (outcome.isError ? 'The tool failed without a message.' : 'Done.'),
             images: outcome.images,
             isError: outcome.isError,
           }
+        }
+        if (call.name === REVIEW) {
+          const brief = reviewBrief(call.args)
+          if (!brief)
+            return { text: 'request and files are both required: the reviewer sees nothing else.', images: [], isError: true }
+          const step = steps.get(call.id)!
+          const title = stepLabel(REVIEW, call.args)
+          const review = await runWorker({
+            model: agentModel,
+            brief,
+            toolset,
+            role: 'reviewer',
+            signal,
+            onProgress: (line) => {
+              step.label = `${title} · ${line}`
+              show(step)
+            },
+          })
+          step.label = title
+          return { text: `Report from the reviewer:\n${review.report}`, images: [], isError: !review.ok }
         }
         const brief = typeof call.args.brief === 'string' ? call.args.brief.trim() : ''
         if (!brief)

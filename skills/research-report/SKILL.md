@@ -11,4 +11,6 @@ The person will hand this report to someone else or decide something from it, so
 3. Write. Lead with the answer: a short summary of what was found, then the sections. Put figures in tables where they compare. Mark every factual claim with a numbered citation and list the sources with their addresses at the end. Where sources disagree or a figure could not be confirmed, say so in the text instead of picking one silently.
 4. Check the document's render before replying: headings, tables and the source list should look right on the page.
 
+Before replying, give the report to the reviewer (the review tool) with the person's question and the findings and source addresses you built it from, so it can check that each figure in the document matches its source. Fix what it rightly marks must-fix.
+
 In your reply, give the two or three findings that matter most and name the file. Say plainly what you could not find.

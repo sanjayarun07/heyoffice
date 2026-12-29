@@ -141,6 +141,8 @@ interface Conn {
   tools: ToolDef[]
   /** exposed name -> the server's own tool name */
   names: Map<string, string>
+  /** exposed names of tools their server marks as changing nothing */
+  readOnly: Set<string>
   instructions: string
   lastUsed: number
   busy: number
@@ -220,6 +222,7 @@ async function connect(server: ToolServer, conversationId: string): Promise<Conn
   }
   const hidden = new Set(server.hidden ?? [])
   const names = new Map<string, string>()
+  const readOnly = new Set<string>()
   const tools: ToolDef[] = []
   try {
     let cursor: string | undefined
@@ -229,6 +232,7 @@ async function connect(server: ToolServer, conversationId: string): Promise<Conn
         if (hidden.has(t.name)) continue
         const exposed = server.prefix === false ? t.name : `${server.id}__${t.name}`
         names.set(exposed, t.name)
+        if (t.annotations?.readOnlyHint === true) readOnly.add(exposed)
         tools.push({
           type: 'function',
           function: { name: exposed, description: t.description ?? '', parameters: t.inputSchema },
@@ -246,6 +250,7 @@ async function connect(server: ToolServer, conversationId: string): Promise<Conn
     client,
     tools,
     names,
+    readOnly,
     instructions: client.getInstructions() ?? '',
     lastUsed: Date.now(),
     busy: 0,
@@ -286,6 +291,8 @@ export interface Toolset {
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome>
   /** whether calls to this tool may run alongside other calls of the same step */
   parallel(name: string): boolean
+  /** whether the tool only looks: its server marks it as changing nothing */
+  readOnly(name: string): boolean
   /** The turn is over: its tool processes may be closed when idle. Until then they are kept alive. */
   release(): void
 }
@@ -324,6 +331,7 @@ export async function getToolset(conversationId: string, enabled: string[]): Pro
       .map((c) => ({ label: c.server.label, text: c.instructions })),
     unavailable,
     parallel: (name) => owner.get(name)?.server.parallel === true,
+    readOnly: (name) => owner.get(name)?.readOnly.has(name) === true,
     release() {
       if (released) return
       released = true

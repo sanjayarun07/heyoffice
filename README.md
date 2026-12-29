@@ -160,6 +160,25 @@ context holding only the brief the lead wrote. The worker runs its own loop
 - Code: `server/subagent.ts`. The lead and the workers run the same loop,
   `server/loop.ts`, tested against a scripted gateway in `tests/loop.test.ts`.
 
+## Reviewer
+
+Before the reply on a multi-step deliverable (a deck, a report, a video, a set
+of images, anything made from a skill), the lead hands the finished files to a
+reviewer agent with the `review` tool.
+
+- The reviewer starts with no knowledge of the conversation or of how the work
+  was made: only what was asked for, the facts the person supplied, and the
+  file paths. It reports what is in the files, not what the maker intended.
+- It gets only the tools their servers mark read-only (read, render, view,
+  `listen`, web fetch), so it cannot change a file. `listen` returns the words
+  spoken in a video or audio file, which is how a video's lines are checked.
+- It answers `VERDICT: PASS` or `VERDICT: FIX` with numbered findings, each
+  marked must-fix or minor, with where it is and what was seen. The lead checks
+  each finding, fixes the must-fix ones that hold up, and tells the person what
+  it left.
+- Up to 14 model rounds, one review per deliverable. It runs on the same model
+  as the lead and takes one of the four worker slots.
+
 ## Skills (workflows)
 
 A skill is the playbook for one kind of work: `skills/<name>/SKILL.md`.

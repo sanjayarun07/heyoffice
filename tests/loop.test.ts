@@ -339,3 +339,60 @@ describe('runWorker', () => {
     expect(peak).toBe(MAX_WORKERS)
   })
 })
+
+describe('the reviewer', () => {
+  const toolset = (calls: string[]): Toolset => ({
+    tools: ['slides_render', 'slides_apply', 'view_image'].map((name) => ({ type: 'function' as const, function: { name, description: '', parameters: {} } })),
+    serverIds: ['genoffice'],
+    instructions: [],
+    unavailable: [],
+    parallel: () => false,
+    readOnly: (name) => name !== 'slides_apply',
+    release: () => undefined,
+    call: async (name) => {
+      calls.push(name)
+      return { text: 'ok', images: [], isError: false }
+    },
+  })
+
+  it('is given only the tools that look, and cannot run one that changes files even if it names it', async () => {
+    const calls: string[] = []
+    let offered: string[] = []
+    let system = ''
+    const { complete } = fake([
+      (messages) => {
+        system = String(messages[0]!.content)
+        return ask(['slides_render', '{"file":"deck.pptx"}'], ['slides_apply', '{"file":"deck.pptx"}'])
+      },
+      say('VERDICT: FIX\n1. must-fix: deck.pptx slide 2: the price reads $42, the request says $24.'),
+    ])
+    const result = await runWorker({
+      model: 'm',
+      brief: 'What was asked for:\na deck',
+      toolset: toolset(calls),
+      role: 'reviewer',
+      signal: new AbortController().signal,
+      onProgress: () => undefined,
+      complete: async (opts) => {
+        offered = opts.tools.map((t) => t.function.name)
+        return complete(opts)
+      },
+    })
+    expect(offered).toEqual(['slides_render', 'view_image'])
+    expect(calls).toEqual(['slides_render'])
+    expect(system).toContain('You are the reviewer')
+    expect(result.ok).toBe(true)
+    expect(result.report).toContain('VERDICT: FIX')
+  })
+
+  it('builds its brief from the request and files only, and refuses an empty one', async () => {
+    const { reviewBrief } = await import('../server/subagent')
+    expect(reviewBrief({ request: ' ', files: ['a.pptx'] })).toBeUndefined()
+    expect(reviewBrief({ request: 'a deck', files: [] })).toBeUndefined()
+    const brief = reviewBrief({ request: 'A deck about tea, price $24', files: ['tea.pptx', 5, ''], sources: ['photo.jpg'], opinion: 'it is great' })!
+    expect(brief).toContain('A deck about tea, price $24')
+    expect(brief).toContain('- tea.pptx')
+    expect(brief).toContain('- photo.jpg')
+    expect(brief).not.toContain('great')
+  })
+})

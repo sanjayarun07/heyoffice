@@ -48,7 +48,7 @@ Ask for all the clips together so they run at the same time, each with shape por
 - A shot with the creator in it uses the presenter model, starting from its still. For a speaking shot the prompt says who speaks, gives the line in double quotes, and repeats the voice line from the brief word for word: each clip's voice is made fresh, and the same description is what keeps it the same person. Add "handheld phone footage, slight natural movement".
 - A shot of the product alone (no person) uses the standard model, starting from its still, with the motion described and "no speech" for its sound.
 
-Look at each clip's frame strip. Remake a clip where the person changed, the product changed shape or its label turned to nonsense, or a hand broke. You cannot hear the clips: the captions step reports the words that were actually spoken, which is how you check the lines.
+Look at each clip's frame strip. Remake a clip where the person changed, the product changed shape or its label turned to nonsense, or a hand broke. The frames show the picture only: use listen on a speaking clip when you need to know what was said.
 
 ## 5. Assemble, then captions
 
@@ -58,10 +58,15 @@ Then add captions to the assembled video, passing the whole script in order as t
 
 Look at the frames of the captioned video once before replying.
 
-## 6. Reply
+## 6. Review
+
+Give the captioned video to the reviewer (the review tool) with the person's request, the facts they supplied, the approved script, and the product photo as a source to stay true to. It listens to every line and reads the label in the frames. Remake what it rightly marks must-fix: usually one clip, then assemble and caption again.
+
+## 7. Reply
 
 Name the captioned file and its length, and say in a sentence what the ad says. Then tell the person, plainly and briefly:
 
 - the creator is AI-generated; most ad platforms ask for an AI-content label on such a video, and it should not be presented as a real customer's review
 - any line you changed or left out because you had nothing from them to support it
-- anything you could not get right after a retry, and that you could not listen to the voices, so they should play it once with sound
+- anything the review found that you left as it is, or that you could not get right after a retry
+- that the voices were checked for their words, not their sound, so they should play it once to hear whether the voice stays the same between shots

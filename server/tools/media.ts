@@ -46,13 +46,13 @@ const MAX_SPEECH_CHARS = 4000
 const MAX_PROMPT = 4000
 
 const INSTRUCTIONS = [
-  `These tools make video. generate_video makes one clip of ${MIN_SECONDS} to ${MAX_SECONDS} seconds from a description, optionally starting from a still image; generate_speech makes a voiceover; assemble_video joins clips in order and lays a voiceover and music over them; add_captions writes the spoken words on the picture; view_video shows you frames of any video; list_media lists what this chat has made. Results are saved in this chat's files under ${VIDEO_DIR}/ and ${AUDIO_DIR}/ and the person sees a player for each.`,
+  `These tools make video. generate_video makes one clip of ${MIN_SECONDS} to ${MAX_SECONDS} seconds from a description, optionally starting from a still image; generate_speech makes a voiceover; assemble_video joins clips in order and lays a voiceover and music over them; add_captions writes the spoken words on the picture; listen tells you what is said in a clip or video; view_video shows you frames of any video; list_media lists what this chat has made. Results are saved in this chat's files under ${VIDEO_DIR}/ and ${AUDIO_DIR}/ and the person sees a player for each.`,
   'Each clip takes one to three minutes and is billed per second, and is made by a model that sees only its own prompt and start image. A clip started from a still image keeps what the image shows far better than a description does.',
   'Independent tool calls made in the same step run at the same time, up to four. Ask for all the shots of a production together rather than one by one: six clips then take about as long as two.',
   'generate_video has two models. "standard" is for scenes, products and places; it refuses a start image that looks like a real person. "presenter" is for a person on camera: it accepts a realistic person as the start image, and when the prompt gives a line in double quotes with who says it, the person speaks that line with matching lips and the clip carries their voice. A voice is made new for each clip, so describe it in the same words in every clip of one person.',
   'When some calls of a batch fail and others succeed, the successful results stand: remake only what failed. A clip the video model refuses (a person in the start image on the standard model, sound it flags) will be refused again unchanged, so change the model, the still or the prompt before retrying.',
   'Write the narration for the picture\'s length: spoken English runs about 2.5 words a second. assemble_video cuts sound that runs past the last clip, and its result tells you the lengths, so a mismatch is yours to fix by trimming the script or adding a shot.',
-  'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; you cannot hear sound.',
+  'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; listen returns the words spoken.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds at 720p; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
 ].join('\n')
 
@@ -127,6 +127,17 @@ const TOOLS = [
         path: { type: 'string', description: 'Path of the video in this chat\'s files' },
         frames: { type: 'integer', minimum: 1, maximum: 8, description: 'How many evenly spaced frames to show (default 4)' },
       },
+      required: ['path'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'listen',
+    description:
+      'Hear what is said in a video or audio file in this chat: returns the words with the second each phrase starts. Frames show the picture only, so this is how to check that a clip or a finished video says what it should. Names may be misspelled, since it is speech recognition.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Path of the video or audio file in this chat\'s files' } },
       required: ['path'],
     },
     annotations: { readOnlyHint: true },
@@ -300,6 +311,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         else if (over < -3) note += `, so the last ${clock(-over)} of picture has no narration`
       }
       return withFrames(note, target.abs, info, Math.min(8, Math.max(4, paths.length)))
+    }
+
+    if (name === 'listen') {
+      const path = str(args.path)
+      if (!path) return fail('path is required')
+      const key = gatewayKey()
+      if (!key) return fail('Listening is not available: the gateway key is not set on the server.')
+      const abs = await resolveInside(ROOT, path)
+      const info = await probe(abs)
+      if (!info.hasAudio) return say(`${path} has no sound (${clock(info.seconds)} long).`)
+      const heard = await transcribe(GATEWAY_URL, key, TRANSCRIBE_MODEL, abs, extra.signal)
+      if (!heard.length) return say(`${path}: ${clock(info.seconds)} long, with sound but no speech heard (music or ambient sound only).`)
+      // a new line at each pause, so a gap or a line that was cut off is visible
+      const lines: string[] = []
+      let current: string[] = []
+      let startedAt = heard[0]!.start
+      heard.forEach((w, i) => {
+        const prev = heard[i - 1]
+        if (prev && w.start - prev.end > 0.6) {
+          lines.push(`${startedAt.toFixed(1)}s  ${current.join(' ')}`)
+          current = []
+          startedAt = w.start
+        }
+        current.push(w.word)
+      })
+      lines.push(`${startedAt.toFixed(1)}s  ${current.join(' ')}`)
+      return say(`${path}: ${clock(info.seconds)} long; speech ends at ${heard[heard.length - 1]!.end.toFixed(1)}s.\n${lines.join('\n').slice(0, 6000)}`)
     }
 
     if (name === 'add_captions') {
