@@ -1,5 +1,5 @@
 import { Menu, SquarePen } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   MAX_TAGS,
   api,
@@ -17,6 +17,8 @@ import { EmptyState } from './EmptyState'
 import { MessageList } from './Messages'
 import { PreviewPanel } from './PreviewPanel'
 import { Sidebar } from './Sidebar'
+import { Studio } from './Studio'
+import type { Example } from './studioExamples'
 
 export interface PreviewTarget {
   path: string
@@ -28,6 +30,9 @@ function idFromHash(): string | null {
   return m ? m[1]! : null
 }
 
+const STUDIO_HASH = '#/studio'
+const inStudio = (): boolean => window.location.hash === STUDIO_HASH
+
 /** one array for "no tools", so the empty state is not redrawn with a new one on every render */
 const NO_TOOLS: string[] = []
 
@@ -35,6 +40,9 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [activeId, setActiveId] = useState<string | null>(idFromHash)
+  const [studio, setStudio] = useState(inStudio)
+  /** an example's request on its way into the message box */
+  const [draft, setDraft] = useState<{ text: string; n: number } | null>(null)
   const [messages, setMessages] = useState<UiMessage[]>([])
   const [running, setRunning] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -89,7 +97,11 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   }, [refreshList])
 
   useEffect(() => {
-    const onHash = () => setActiveId(idFromHash())
+    const onHash = () => {
+      setActiveId(idFromHash())
+      setStudio(inStudio())
+      if (inStudio()) setSidebarOpen(false)
+    }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
@@ -397,6 +409,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const newChat = useCallback(() => {
     window.location.hash = ''
     setActiveId(null)
+    setStudio(false)
     setSidebarOpen(false)
   }, [])
 
@@ -432,6 +445,12 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
 
   const closeSidebar = useCallback(() => setSidebarOpen(false), [])
   const pick = useCallback((text: string) => void send(text, []), [send])
+  const serverIds = useMemo(() => config?.servers.map((s) => s.id) ?? null, [config])
+  const recreate = useCallback((example: Example) => {
+    // the request needs its tool groups on; the ones the person already had stay on
+    setTools((t) => [...new Set([...t, ...example.needs])])
+    setDraft((d) => ({ text: example.prompt, n: (d?.n ?? 0) + 1 }))
+  }, [])
 
   // a file dropped beside the composer would otherwise make the browser leave the app and open the file
   useEffect(() => {
@@ -446,7 +465,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     }
   }, [])
 
-  const title = conversations.find((c) => c.id === activeId)?.title ?? 'New chat'
+  const showStudio = studio && !activeId
+  const title = showStudio ? 'Media studio' : (conversations.find((c) => c.id === activeId)?.title ?? 'New chat')
   const modelHasTools = config?.models.find((m) => m.id === model)?.tools ?? true
   const empty = !activeId || (!loading && messages.length === 0)
 
@@ -455,6 +475,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       <Sidebar
         conversations={conversations}
         activeId={activeId}
+        studio={showStudio}
         open={sidebarOpen}
         onClose={closeSidebar}
         onNew={newChat}
@@ -486,7 +507,9 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           </div>
         )}
 
-        {empty ? (
+        {showStudio ? (
+          <Studio servers={serverIds} onRecreate={recreate} />
+        ) : empty ? (
           <EmptyState ready={config !== null} tools={modelHasTools ? tools : NO_TOOLS} onPick={pick} />
         ) : (
           <MessageList
@@ -517,6 +540,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           onToggleTag={toggleTag}
           images={chatImages}
           conversationId={activeId}
+          draft={draft}
         />
       </main>
       {preview && activeId && (

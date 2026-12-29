@@ -20,6 +20,8 @@ interface Props {
   /** every image in this chat, newest first */
   images: FileRef[]
   conversationId: string | null
+  /** text to put in the box, e.g. an example's request; a new `n` puts it there again */
+  draft?: { text: string; n: number } | null
 }
 
 const MAX_BYTES = 50 * 1024 * 1024
@@ -40,6 +42,7 @@ export const Composer = memo(function Composer({
   onToggleTag,
   images,
   conversationId,
+  draft,
 }: Props) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<FileRef[]>([])
@@ -64,6 +67,21 @@ export const Composer = memo(function Composer({
       document.removeEventListener('keydown', close)
     }
   }, [tagMenu])
+
+  const draftN = draft?.n
+  // a draft already there when this box appears was for an earlier one: only a new one is taken
+  const draftSeen = useRef(draftN)
+  useEffect(() => {
+    if (!draft || draft.n === draftSeen.current) return
+    draftSeen.current = draft.n
+    setText(draft.text)
+    // focus after the text is in, with the cursor at the end, ready to edit
+    const el = area.current
+    if (!el) return
+    el.focus()
+    requestAnimationFrame(() => el.setSelectionRange(el.value.length, el.value.length))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftN])
 
   useEffect(() => {
     const el = area.current

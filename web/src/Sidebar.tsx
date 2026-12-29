@@ -1,4 +1,4 @@
-import { Brain, LogOut, SquarePen, Trash2, X } from 'lucide-react'
+import { Brain, Clapperboard, LogOut, SquarePen, Trash2, X } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import type { ConversationSummary, PublicUser } from './api'
 import { MemoryPanel } from './MemoryPanel'
@@ -6,6 +6,8 @@ import { MemoryPanel } from './MemoryPanel'
 interface Props {
   conversations: ConversationSummary[]
   activeId: string | null
+  /** the media studio is the page on screen */
+  studio: boolean
   open: boolean
   onClose: () => void
   onNew: () => void
@@ -26,6 +28,7 @@ function groupLabel(updatedAt: number, now: number): string {
 export const Sidebar = memo(function Sidebar({
   conversations,
   activeId,
+  studio,
   open,
   onClose,
   onNew,
@@ -66,6 +69,10 @@ export const Sidebar = memo(function Sidebar({
           <SquarePen size={16} />
           New chat
         </button>
+        <a className={`sidebar-link studio-link${studio ? ' active' : ''}`} href="#/studio" aria-current={studio ? 'page' : undefined}>
+          <Clapperboard size={16} />
+          Media studio
+        </a>
         <div className="sidebar-list">
           {conversations.length === 0 && <p className="sidebar-empty">No conversations yet.</p>}
           {groups.map((g) => (

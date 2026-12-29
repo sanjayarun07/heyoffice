@@ -179,6 +179,14 @@ reviewer agent with the `review` tool.
 - Up to 14 model rounds, one review per deliverable. It runs on the same model
   as the lead and takes one of the four worker slots.
 
+## Media studio
+
+`#/studio` (Media studio in the sidebar) is a start page for images, video and voiceover: a gallery of things HeyOffice made, each with the request that made it.
+
+- **Examples** are listed in `web/src/studioExamples.ts` and their files live in `web/public/studio/` (about 2 MB in all). Each has a kind, a title, the request, a line on what to change, and the tool groups it needs; the gallery shows only the ones this server's tool groups can make. To add one, put the file in that folder and add an entry.
+- **Recreate** puts the example's request in the message box, switches on the tool groups it needs, and leaves it for the person to edit and send. Sending starts an ordinary chat, so everything a chat does (attaching a product photo, the playbooks, review, follow-up edits) applies.
+- Opening a card shows the full image set, video or audio with the request beside it.
+
 ## Memory across chats
 
 Each conversation starts fresh; memory is what carries over. It is a list of short notes per account (up to 60, 400 characters each), kept in `ho_memories` in Postgres or `data/memories.json` in file mode.
