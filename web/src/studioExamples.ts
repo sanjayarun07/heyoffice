@@ -166,3 +166,33 @@ export const KINDS: Array<{ id: ExampleKind | 'all'; label: string }> = [
 export function examplesFor(kind: ExampleKind | 'all', servers: string[]): Example[] {
   return EXAMPLES.filter((e) => (kind === 'all' || e.kind === kind) && e.needs.every((n) => servers.includes(n)))
 }
+
+/** What the message box is set up for on the studio page; each mode switches on the tool groups it needs. */
+export type StudioMode = 'general' | 'video' | 'image' | 'audio'
+export const MODES: Array<{ id: StudioMode; label: string; needs: string[] }> = [
+  { id: 'general', label: 'General', needs: [] },
+  { id: 'video', label: 'Video', needs: ['images', 'media'] },
+  { id: 'image', label: 'Image', needs: ['images'] },
+  { id: 'audio', label: 'Audio', needs: ['media'] },
+]
+
+/** The row of starting points above the gallery: an example under a shorter name. */
+export const QUICK_STARTS: Array<{ label: string; example: string }> = [
+  { label: 'Product ad', example: 'kettle-ad' },
+  { label: 'UGC video', example: 'creator-ad' },
+  { label: 'Cinematic clip', example: 'ocean' },
+  { label: 'Product photo', example: 'serum' },
+  { label: 'Social posts', example: 'bakery' },
+]
+
+/** The steps HeyOffice goes through to make an example, shown before the person commits to it. */
+export function stepsFor(example: Example): string[] {
+  if (example.kind === 'audio') return ['Write the script from your request', 'Record it in the voice you choose', 'Listen back and fix any line that reads wrong']
+  if (example.kind === 'image')
+    return example.more
+      ? ['Settle one look: colours, type and style', 'Create each picture in that look', 'Check them side by side', 'Change any one by asking']
+      : ['Create the picture from your description', 'Check it against the request', 'Change details by asking; each version is kept']
+  return example.needs.includes('images')
+    ? ['Plan the shots and show the price', 'Make a still for each shot', 'Make draft clips and check them', 'Finish the clips you keep at 1080p', 'Join them with voiceover and captions']
+    : ['Make a draft clip from the description', 'Check the frames', 'Finish it at 1080p']
+}

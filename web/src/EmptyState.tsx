@@ -303,7 +303,9 @@ export const EmptyState = memo(function EmptyState({
 export const Hero = memo(function Hero() {
   return (
     <div className="hero">
-      <h2 className="hero-title">What should we make?</h2>
+      <h2 className="hero-title">
+        What should we <em>make?</em>
+      </h2>
       <p className="hero-sub">Documents, decks, sheets, images and video, made in one chat.</p>
     </div>
   )

@@ -44,6 +44,8 @@ Look at the frame strip of each draft. Remake as another draft any clip whose su
 
 Then finish the drafts you are keeping, all in one step, with finish_video: each comes back as the same take at 1080p. Assemble from the finished files, not the drafts. A finished clip keeps the sound of its draft.
 
+When one thing in a clip is wrong and the rest is right, fix the clip instead of making it again. trim_video cuts a weak start or end and is free. edit_video changes one thing and keeps the rest: name what changes and what must stay ("make the mug deep blue; keep the beach, the light and the camera move"). It costs the same as a new clip of that length, so make the edit as a draft, compare its frames with the original, and finish the one you keep. Edit single shots, before assembly.
+
 When you call estimate_cost for the brief, describe the plan this way: each clip as a draft, the extra take where you plan one, and finish_seconds as the total length of the shots.
 
 Two more ways to hold shots together, for when a cut is not what the video needs. To make one continuous move longer than a single clip, make the next clip with continue_from set to the previous one, so it starts on that clip's last frame. To make a planned change land exactly (a product turning to its label, an empty room becoming furnished, one scene becoming the next), make both stills first and give the clip the first as start_image and the second as end_image.

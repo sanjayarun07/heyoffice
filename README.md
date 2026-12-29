@@ -206,6 +206,15 @@ model for a shot the standard one cannot get right. `estimate_cost` prices all o
 with `HEYOFFICE_PREMIUM_VIDEO_MODEL` (default `seedance-2.5`) and `HEYOFFICE_FINISH_VIDEO_MODEL` (default
 `video-upscaler`). The presenter model has one size, so it has no draft.
 
+### Fixing a clip
+
+`trim_video` cuts a clip to the part between two times, on the server and free. `edit_video` changes one
+thing in a clip and keeps the rest: the clip is uploaded to object storage under a random name, the video
+model reads it from a link that expires in 30 minutes, and the object is removed when the model is done.
+It needs object storage (`HEYOFFICE_S3_BUCKET`); without it the tool says so. An edit is charged like a
+new clip of the same length. The gateway's dedicated editing models (`flux-video-edit`, `aleph-2`,
+`gemini-omni`) refuse every request form tried so far, so edits run on the standard video model.
+
 ## References that hold shots together
 
 - `generate_video` takes `continue_from` (a clip): the new clip starts on that clip's last frame, so two clips

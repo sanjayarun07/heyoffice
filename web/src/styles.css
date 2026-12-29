@@ -2,10 +2,11 @@
  * Design spec (Apple HIG as the base).
  * Spacing: one 4px scale — 4 8 12 16 24 32 48.
  * Type: 12 caption · 13 footnote · 15 body · 17 headline · 22 title · 28 large title.
- * Radii: 8 controls · 12 cards · 20 composer and bubbles.
+ * Radii: 10 controls · 16 cards · 20 composer and bubbles.
  * Targets: 36px on pointer devices, 44px on touch.
  * Weight: 400 text · 500 navigation and controls · 600 titles.
- * Colour: neutral surfaces; the accent is for the primary action, links and focus only.
+ * Colour: one dark theme (HeyOpen Studio): near-black page, a darker rail, hairline white edges;
+ *         the orange accent is for the primary action, links and focus only.
  * Layout: sidebar 264 · reading column 760 max · preview 46% (400–760).
  *         < 1000px the preview covers the chat · < 720px the sidebar is a drawer.
  */
@@ -25,38 +26,42 @@
   --t-title: 22px;
   --t-large: 28px;
 
-  --r-control: 8px;
-  --r-card: 12px;
+  --r-control: 10px;
+  --r-card: 16px;
   --r-round: 20px;
   --target: 36px;
 
-  --bg: #ffffff;
-  --surface: #f5f5f7;
-  --surface-2: #ececf0;
-  --hover: rgba(0, 0, 0, 0.05);
-  --border: #e2e2e7;
-  --border-strong: #c4c4cc;
-  --text: #1d1d1f;
-  --text-2: #5c5c66;
-  --accent: #0a5fe0;
-  --accent-text: #ffffff;
-  --accent-soft: #e6effd;
-  --danger: #c4261d;
-  --ok: #1a7f37;
-  --bubble: #ececf0;
-  --scrim: rgba(0, 0, 0, 0.36);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --bg: #0d0d0f;
+  --rail: #131315;
+  --surface: #18181c;
+  --surface-2: #242427;
+  --hover: rgba(255, 255, 255, 0.07);
+  --border: rgba(255, 255, 255, 0.106);
+  --border-strong: rgba(255, 255, 255, 0.21);
+  --text: #fafafa;
+  --text-2: #a9a9b2;
+  --accent: #ff713e;
+  --accent-text: #170b05;
+  --accent-soft: rgba(255, 113, 62, 0.14);
+  --danger: #ff6b61;
+  --ok: #4cc26a;
+  --bubble: #242427;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --shadow: 0 14px 42px rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
+  /* the brand mark: ten petals, used as a mask so it takes the accent colour */
+  --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cg id='p'%3E%3Crect x='17' y='1' width='6.2' height='15' rx='3'/%3E%3Crect x='17' y='1' width='6.2' height='15' rx='3' transform='rotate(36 20 20)'/%3E%3Crect x='17' y='1' width='6.2' height='15' rx='3' transform='rotate(72 20 20)'/%3E%3Crect x='17' y='1' width='6.2' height='15' rx='3' transform='rotate(108 20 20)'/%3E%3Crect x='17' y='1' width='6.2' height='15' rx='3' transform='rotate(144 20 20)'/%3E%3C/g%3E%3Cuse href='%23p' transform='rotate(180 20 20)'/%3E%3C/svg%3E");
 
-  --docx: #2b6cd4;
-  --xlsx: #1a7f37;
-  --pptx: #c2540a;
-  --pdf: #c4261d;
+  --docx: #7fb0ff;
+  --xlsx: #5fd07d;
+  --pptx: #ff9d57;
+  --pdf: #ff7b72;
 
+  color-scheme: dark;
   font-family:
+    Inter,
     -apple-system,
     BlinkMacSystemFont,
-    'SF Pro Text',
     'Segoe UI',
     Roboto,
     system-ui,
@@ -66,32 +71,6 @@
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #151517;
-    --surface: #1b1b1e;
-    --surface-2: #27272c;
-    --hover: rgba(255, 255, 255, 0.06);
-    --border: #2d2d33;
-    --border-strong: #45454e;
-    --text: #ededf0;
-    --text-2: #a0a0ab;
-    --accent: #5b9bff;
-    --accent-text: #0b1220;
-    --accent-soft: #1d2b45;
-    --danger: #ff6b61;
-    --ok: #4cc26a;
-    --bubble: #2a2a30;
-    --scrim: rgba(0, 0, 0, 0.55);
-    --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
-    --docx: #7fb0ff;
-    --xlsx: #5fd07d;
-    --pptx: #ff9d57;
-    --pdf: #ff7b72;
-  }
 }
 
 @media (pointer: coarse) {
@@ -251,7 +230,7 @@ a {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--surface);
+  background: var(--rail);
   border-right: 1px solid var(--border);
 }
 .sidebar-head {
@@ -265,19 +244,18 @@ a {
   display: inline-flex;
   align-items: center;
   gap: var(--s2);
-  font-size: var(--t-body);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--t-headline);
+  font-weight: 650;
+  letter-spacing: -0.03em;
 }
-/* the mark: a page with a folded corner, drawn with two gradients so it needs no image */
+/* the mark is drawn once as a mask (see --mark) and coloured here */
 .brand-mark {
   flex: none;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
-  background:
-    linear-gradient(225deg, var(--bg) 0 22%, transparent 22%) top right / 100% 100% no-repeat,
-    linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #7a3cff));
+  background: var(--accent);
+  -webkit-mask: var(--mark) center / contain no-repeat;
+  mask: var(--mark) center / contain no-repeat;
 }
 .new-chat {
   display: flex;
@@ -288,10 +266,9 @@ a {
   padding: 0 var(--s3);
   border: 1px solid var(--border);
   border-radius: var(--r-control);
-  background: var(--bg);
+  background: var(--surface-2);
   font-size: var(--t-footnote);
   font-weight: 500;
-  box-shadow: var(--shadow-sm);
 }
 .new-chat:hover {
   border-color: var(--border-strong);
@@ -996,6 +973,11 @@ th {
 /* greeting, message box and suggestions sit together in the middle of the page */
 .chat.home {
   overflow-y: auto;
+  /* a warm glow behind the greeting, fading into the page */
+  background:
+    radial-gradient(60% 46% at 72% 0%, rgba(255, 113, 62, 0.2), transparent 70%),
+    radial-gradient(50% 40% at 22% 4%, rgba(92, 108, 190, 0.16), transparent 72%),
+    var(--bg);
 }
 .hero {
   flex: none;
@@ -1006,10 +988,17 @@ th {
   text-align: center;
 }
 .hero-title {
-  font-size: var(--t-large);
-  font-weight: 600;
+  font-size: 40px;
+  font-weight: 500;
   line-height: 1.2;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.055em;
+}
+/* the one word set in serif italic */
+.hero-title em {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 1.12em;
+  font-weight: 400;
+  letter-spacing: -0.05em;
 }
 .hero-sub {
   margin-top: var(--s2);
@@ -1138,15 +1127,16 @@ th {
   flex-direction: column;
   gap: var(--s2);
   padding: var(--s3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--r-round);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  background: rgba(22, 22, 25, 0.93);
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.043);
+  backdrop-filter: blur(20px);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .composer:focus-within {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm), 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: var(--shadow), 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .composer.dragging {
   border-style: dashed;
@@ -1183,7 +1173,8 @@ th {
   height: 32px;
   padding: 0 var(--s3);
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--r-control);
+  background: rgba(255, 255, 255, 0.043);
   font-size: var(--t-footnote);
   font-weight: 500;
   color: var(--text-2);
@@ -1228,7 +1219,7 @@ th {
   flex: none;
   width: var(--target);
   height: var(--target);
-  border-radius: 50%;
+  border-radius: var(--r-control);
   background: var(--accent);
   color: var(--accent-text);
 }
@@ -1414,10 +1405,9 @@ th {
   flex: none;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  background:
-    linear-gradient(225deg, var(--bg) 0 22%, transparent 22%) top right / 100% 100% no-repeat,
-    linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #7a3cff));
+  background: var(--accent);
+  -webkit-mask: var(--mark) center / contain no-repeat;
+  mask: var(--mark) center / contain no-repeat;
 }
 .auth-sub {
   margin-top: calc(var(--s3) * -1);
@@ -2083,4 +2073,292 @@ th {
 .plan-hint {
   color: var(--text-2);
   font-size: var(--t-footnote);
+}
+
+/* ---------- media studio page (HeyOpen Studio layout) ---------- */
+/* greeting, mode tabs and message box at the top; quick starts and the gallery scroll beneath */
+.hero.hero-top {
+  margin: 0 auto;
+  padding: var(--s12) var(--s6) var(--s4);
+}
+.mode-tabs {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  margin-top: var(--s6);
+}
+.mode-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  height: var(--target);
+  padding: 0 var(--s3);
+  border-radius: var(--r-control);
+  color: var(--text-2);
+  font-size: var(--t-footnote);
+  font-weight: 500;
+}
+.mode-tab:hover {
+  color: var(--text);
+}
+.mode-tab.on {
+  background: var(--hover);
+  color: var(--text);
+}
+.mode-tab.on svg {
+  color: var(--accent);
+}
+.studio-home .studio {
+  flex: none;
+  overflow: visible;
+}
+.studio-home .studio-inner {
+  max-width: 1120px;
+  padding: var(--s4) var(--s6) var(--s12);
+}
+.studio-heading {
+  font-size: var(--t-title);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+}
+.quick-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--s3);
+  margin: var(--s4) 0 var(--s8);
+  list-style: none;
+}
+.quick-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 8 / 7;
+  border-radius: var(--r-card);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.quick-card img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 30%;
+  transition: transform 0.25s;
+}
+.quick-card:hover img {
+  transform: scale(1.04);
+}
+.quick-card span {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: var(--s8) var(--s3) var(--s3);
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));
+  color: #ffffff;
+  font-weight: 600;
+  text-align: left;
+}
+.explore-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-bottom: var(--s4);
+}
+.explore-bar .studio-tabs {
+  flex: 1;
+  margin: 0;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  padding: 0 var(--s3);
+  border: 1px solid transparent;
+  border-radius: var(--r-round);
+  color: var(--text-2);
+  font-size: var(--t-footnote);
+  font-weight: 500;
+}
+button.pill:hover {
+  color: var(--text);
+}
+.pill.on {
+  border-color: rgba(255, 255, 255, 0.055);
+  background: var(--surface-2);
+  color: var(--text);
+}
+span.pill {
+  border-color: var(--border);
+}
+.explore-search {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 240px;
+  max-width: 100%;
+  height: var(--target);
+  padding: 0 var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-round);
+  background: var(--surface);
+  color: var(--text-2);
+}
+.explore-search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.explore-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: max(16px, var(--t-footnote));
+}
+.studio-home .studio-grid {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--s4) var(--s3);
+}
+.studio-home .studio-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.studio-art {
+  position: relative;
+}
+.studio-home .studio-thumb {
+  border-radius: var(--r-card);
+  background: var(--surface-2);
+}
+.studio-home .studio-badge {
+  top: var(--s2);
+  bottom: auto;
+  height: 28px;
+  border-radius: var(--r-round);
+  background: rgba(20, 20, 24, 0.72);
+  backdrop-filter: blur(8px);
+  font-weight: 500;
+}
+.studio-length {
+  position: absolute;
+  right: var(--s2);
+  bottom: var(--s2);
+  padding: 0 var(--s2);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.66);
+  color: #ffffff;
+  font-size: var(--t-caption);
+  font-weight: 600;
+  line-height: 22px;
+}
+.studio-save {
+  position: absolute;
+  top: var(--s2);
+  right: var(--s2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--target);
+  height: var(--target);
+  border-radius: var(--r-control);
+  background: rgba(20, 20, 24, 0.72);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+}
+.studio-save.on {
+  color: var(--accent);
+}
+.studio-home .studio-meta {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+  width: 100%;
+  padding: var(--s2) var(--s1) 0;
+  text-align: left;
+}
+.studio-home .studio-title {
+  font-size: var(--t-body);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio-home .studio-about {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--t-caption);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.studio-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: var(--s3) 0;
+}
+.studio-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s4);
+  list-style: none;
+}
+.studio-steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+.studio-foot .btn-wide {
+  flex: 1;
+}
+.studio-foot .btn-wide.outline {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+@media (max-width: 899px) {
+  .quick-row {
+    grid-auto-flow: column;
+    grid-template-columns: none;
+    grid-auto-columns: 150px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
+@media (max-width: 479px) {
+  .hero.hero-top {
+    padding: var(--s6) var(--s4) var(--s3);
+  }
+  .studio-home .studio-inner {
+    padding: var(--s3) var(--s4) var(--s8);
+  }
+  .studio-home .studio-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .explore-search {
+    width: 100%;
+  }
+  .studio-home .studio-meta {
+    flex-direction: column;
+    gap: 0;
+  }
+}
+/* long titles end in an ellipsis inside their own card */
+.studio-home .studio-meta {
+  min-width: 0;
+  overflow: hidden;
+}
+.studio-home .studio-title,
+.studio-home .studio-about {
+  max-width: 100%;
+}
+.studio-home .studio-status:empty {
+  min-height: 0;
+  margin: 0;
 }

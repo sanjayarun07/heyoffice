@@ -140,6 +140,21 @@ export async function lastFrame(file: string, signal?: AbortSignal): Promise<Buf
   }
 }
 
+/** The arguments that cut [start, end) out of a clip, re-encoded so the cut lands on the exact frame. */
+export function trimArgs(file: string, start: number, end: number, hasAudio: boolean, out: string): string[] {
+  return [
+    '-v', 'error', '-y',
+    '-ss', start.toFixed(3), '-i', file, '-t', (end - start).toFixed(3),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
+    ...(hasAudio ? ['-c:a', 'aac', '-b:a', '192k'] : ['-an']),
+    '-movflags', '+faststart', '-f', 'mp4', out,
+  ]
+}
+
+export async function trim(file: string, start: number, end: number, hasAudio: boolean, out: string, signal?: AbortSignal): Promise<void> {
+  await run(FFMPEG, trimArgs(file, start, end, hasAudio, out), 5 * 60_000, signal)
+}
+
 /** A copy of a picture small enough to show a model, as JPEG. */
 export async function smallCopy(file: string, longest = 1280): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'heyoffice-small-'))
@@ -198,7 +213,7 @@ export async function fill(target: { abs: string }, produce: (tmp: string) => Pr
 
 export interface MediaRecord {
   path: string
-  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished'
+  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed'
   prompt: string
   sources?: string[]
   seconds: number
@@ -272,6 +287,8 @@ export interface VideoRequest {
   endImage?: { bytes: Buffer; mimeType: string }
   /** pictures of what must appear in the clip (a product, a character), without fixing any frame */
   references?: Array<{ bytes: Buffer; mimeType: string }>
+  /** a web address of the clip to change: the model reads it from there, as it refuses a clip sent inside the request */
+  sourceVideo?: string
   signal?: AbortSignal
 }
 
@@ -298,7 +315,20 @@ export async function generateVideo(req: VideoRequest): Promise<Buffer> {
   const auth = { Authorization: `Bearer ${req.key}` }
   try {
     let created: Response
-    if (req.references?.length) {
+    if (req.sourceVideo) {
+      created = await fetch(`${req.gateway}/videos`, {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: req.model,
+          prompt: req.prompt,
+          seconds: String(req.seconds),
+          size: req.size,
+          input_references: [{ type: 'video_url', video_url: { url: req.sourceVideo } }],
+        }),
+        signal,
+      })
+    } else if (req.references?.length) {
       created = await fetch(`${req.gateway}/videos`, {
         method: 'POST',
         headers: { ...auth, 'Content-Type': 'application/json' },

@@ -8,7 +8,9 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { randomBytes } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
+import { blobs } from '../blob'
 import { GATEWAY_URL, gatewayKey } from '../config'
 import { alignScript, chunkCaptions, type CaptionPosition } from './captions-lib'
 import { loadImage, resolveInside, stemFrom } from './images-lib'
@@ -32,7 +34,9 @@ import {
   probe,
   readRecords,
   shapeOf,
+  sizeOf,
   smallCopy,
+  trim,
   record,
   transcribe,
   type VideoShape,
@@ -51,6 +55,8 @@ const MAX_TAKES = 3
 const MAX_REFERENCES = 3
 // a clip is sent to the finishing model in one request
 const MAX_FINISH_BYTES = 40 * 1024 * 1024
+// how long the video model may read a clip it is editing from its temporary address
+const EDIT_LINK_SECONDS = 30 * 60
 const SPEECH_MODEL = process.env.HEYOFFICE_SPEECH_MODEL || 'kokoro-82m'
 const IMAGE_MODEL = process.env.HEYOFFICE_IMAGE_MODEL || 'gemini-flash-image'
 const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
@@ -70,6 +76,7 @@ const INSTRUCTIONS = [
   'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; listen returns the words spoken.',
   'Video is the costly part of this work: a clip is charged by the second and a finished video is usually several clips plus remakes. So when a request will take more than two clips, show the person the plan with the figure from estimate_cost and wait for their go-ahead before making stills or clips. Skip the wait when they have already said to go ahead without checking, and for a single short clip, where asking costs more of their time than the clip does.',
   'Four ways to hold shots together. start_image fixes how a clip begins. reference_images puts a given product or character into a scene that does not exist yet as a still: the model takes the look from the pictures and the scene from the prompt, which saves making a still first when only the subject matters and not the exact framing. continue_from starts a clip on the last frame of an earlier one, which makes one continuous take longer than a single clip allows, or carries a subject from one shot into the next without a jump; continue from the clip you will actually use (a draft\'s last frame is small, so when the join matters continue from the finished clip). end_image fixes where a clip ends: with a first and a last frame the model fills in the movement between them, which is the way to make a planned change (a product turning to show its label, a room going from empty to furnished, one scene becoming another) land exactly. A clip made to end on the next shot\'s start image cuts into it cleanly.',
+  'Fixing a clip without starting over. trim_video cuts off a weak start or end, free. edit_video changes one thing in a clip and keeps the rest (an object, a colour, the setting, the light): say what changes and what stays. It remakes the clip from the original, so check the frames it returns against the original, and it is charged like a new clip of that length, so count it as a clip in estimate_cost. For a clip whose whole idea is wrong, make it again with generate_video.',
   'The cheap way to a good clip is draft, then finish. quality "draft" makes the clip at 480p for about half the price, which is enough to see whether the shot worked: subject, motion, text. Remake a failed shot as another draft. Then finish_video turns each draft you keep into its 1080p final, the same take made sharper, for a small fraction of the clip\'s price. A drafted and finished clip costs less than one made at standard size and is sharper, so draft first whenever the shot uses the standard or premium model. It takes a minute or two longer. takes makes several versions of one shot at once, each charged: worth it for the shot the video depends on, or when the person wants to choose.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
 ].join('\n')
@@ -95,6 +102,36 @@ const TOOLS = [
         file_name: { type: 'string', description: 'A short name without extension, such as "shot-1-door-opens"' },
       },
       required: ['prompt'],
+    },
+  },
+  {
+    name: 'edit_video',
+    description:
+      'Change something in a clip you already have and keep the rest: recolour or swap an object, change the setting, the light or the weather, remove something. The clip is made again from the original as its guide, so the framing and motion carry over but small details can shift, and speech is not kept word for word. Charged like a new clip of the same length. Returns the saved path and a strip of frames.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        video: { type: 'string', description: `Path of the clip in this chat to change, ${MIN_SECONDS} to ${MAX_SECONDS} seconds long` },
+        instruction: { type: 'string', description: 'What to change and what must stay, e.g. "Make the mug deep blue. Keep the beach, the light and the camera move the same."' },
+        quality: { type: 'string', enum: ['draft', 'standard'], description: 'draft makes the edit at 480p for about half the price, to check it before finishing. Default standard.' },
+        file_name: { type: 'string', description: 'A short name for the result, without extension. By default the clip\'s name with "-edit".' },
+      },
+      required: ['video', 'instruction'],
+    },
+  },
+  {
+    name: 'trim_video',
+    description:
+      'Cut a clip down to the part between two times, for a weak start or end. Done on the server at once and free; the picture and sound of the kept part are unchanged.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        video: { type: 'string', description: 'Path of the clip in this chat' },
+        start: { type: 'number', description: 'Second the kept part starts at. Default 0.' },
+        end: { type: 'number', description: 'Second the kept part ends at. Default the end of the clip.' },
+        file_name: { type: 'string', description: 'A short name for the result, without extension. By default the clip\'s name with "-trim".' },
+      },
+      required: ['video'],
     },
   },
   {
@@ -409,6 +446,69 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       // the finishing model has kept the sound in every test; if one day it does not, the model is told
       const sound = info.hasAudio && !done.hasAudio ? ' The result is silent: the source clip\'s sound was not carried over.' : ''
       return withFrames(`Saved as ${target.rel}: ${clock(done.seconds)}, ${done.width}x${done.height}, from ${path}.${sound}`, target.abs, done)
+    }
+
+    if (name === 'edit_video') {
+      const path = str(args.video)
+      const instruction = str(args.instruction)
+      if (!path) return fail('video is required: the path of the clip to change')
+      if (!instruction) return fail('instruction is required: what to change and what must stay')
+      if (instruction.length > MAX_PROMPT) return fail(`The instruction is ${instruction.length} characters; the limit is ${MAX_PROMPT}`)
+      const key = gatewayKey()
+      if (!key) return fail('Video is not available: the gateway key is not set on the server.')
+      const store = blobs()
+      if (!store)
+        return fail('Editing a clip is not available on this server: the video model reads the clip from a temporary web address, which needs file storage (HEYOFFICE_S3_BUCKET) to be set up. Make the shot again with generate_video instead.')
+      const abs = await resolveInside(ROOT, path)
+      const info = await probe(abs)
+      if (!info.hasVideo || !info.width || !info.height) return fail(`${path} is not a video clip`)
+      if (info.seconds > MAX_SECONDS + 0.5)
+        return fail(`${path} is ${clock(info.seconds)}; an edit takes a clip of up to ${MAX_SECONDS} seconds. Edit the single shot, not the assembled video, or trim_video it first.`)
+      if ((await sizeOf(abs)) > MAX_FINISH_BYTES) return fail(`${path} is larger than ${MAX_FINISH_BYTES / 1048576} MB; edit the clip before finishing it`)
+      const shape = shapeOf(info.width, info.height)
+      const seconds = Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Math.round(info.seconds)))
+      // a name nobody can guess, under a prefix no chat's files live in; removed as soon as the model is done with it
+      const temp = `tmp/edit/${randomBytes(16).toString('hex')}.mp4`
+      await store.put(temp, abs)
+      let bytes: Buffer
+      try {
+        bytes = await generateVideo({
+          gateway: GATEWAY_URL,
+          key,
+          model: VIDEO_MODEL,
+          prompt: instruction,
+          seconds,
+          size: (str(args.quality) === 'draft' ? DRAFT_SHAPES : VIDEO_SHAPES)[shape],
+          sourceVideo: store.link(temp, EDIT_LINK_SECONDS),
+          signal: extra.signal,
+        })
+      } finally {
+        await store.remove(temp).catch(() => {})
+      }
+      const from = path.replace(/^.*\//, '').replace(/\.[A-Za-z0-9]+$/, '')
+      const target = await claim(ROOT, VIDEO_DIR, str(args.file_name) ? stemFrom(args.file_name, from) : `${from}-edit`, 'mp4')
+      await fill(target, (tmp) => writeFile(tmp, bytes))
+      const done = await probe(target.abs)
+      await record(ROOT, { path: target.rel, how: 'edited', prompt: instruction, sources: [path], seconds: done.seconds, at: Date.now() })
+      return withFrames(`Saved as ${target.rel}: ${clock(done.seconds)}, ${done.width}x${done.height}, edited from ${path}. Compare the frames with the original before keeping it.`, target.abs, done)
+    }
+
+    if (name === 'trim_video') {
+      const path = str(args.video)
+      if (!path) return fail('video is required: the path of the clip to trim')
+      const abs = await resolveInside(ROOT, path)
+      const info = await probe(abs)
+      if (!info.hasVideo) return fail(`${path} is not a video clip`)
+      const start = typeof args.start === 'number' && Number.isFinite(args.start) ? Math.max(0, args.start) : 0
+      const end = typeof args.end === 'number' && Number.isFinite(args.end) ? Math.min(info.seconds, args.end) : info.seconds
+      if (end - start < 0.5) return fail(`The kept part must be at least half a second: ${path} is ${clock(info.seconds)} and you asked for ${start} to ${end}`)
+      if (start === 0 && end >= info.seconds) return fail('Give start, end or both: this would keep the whole clip')
+      const from = path.replace(/^.*\//, '').replace(/\.[A-Za-z0-9]+$/, '')
+      const target = await claim(ROOT, VIDEO_DIR, str(args.file_name) ? stemFrom(args.file_name, from) : `${from}-trim`, 'mp4')
+      await fill(target, (tmp) => trim(abs, start, end, info.hasAudio, tmp, extra.signal))
+      const done = await probe(target.abs)
+      await record(ROOT, { path: target.rel, how: 'trimmed', prompt: `${clock(start)} to ${clock(end)} of ${path}`, sources: [path], seconds: done.seconds, at: Date.now() })
+      return say(`Saved as ${target.rel}: ${clock(done.seconds)}, from ${clock(start)} to ${clock(end)} of ${path}`)
     }
 
     if (name === 'generate_speech') {

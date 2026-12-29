@@ -27,6 +27,8 @@ export interface BlobStore {
   get(key: string, file: string): Promise<void>
   remove(key: string): Promise<void>
   list(prefix: string): Promise<BlobInfo[]>
+  /** A web address anyone can read the object from for `seconds`, with no account: for handing one file to an outside service. */
+  link(key: string, seconds: number): string
 }
 
 export interface S3Config {
@@ -80,6 +82,37 @@ export function signV4(input: {
   const key = hmac(hmac(hmac(hmac(`AWS4${input.secretAccessKey}`, day), input.region), 's3'), 'aws4_request')
   const signature = createHmac('sha256', key).update(toSign).digest('hex')
   return `AWS4-HMAC-SHA256 Credential=${input.accessKeyId}/${scope},SignedHeaders=${signedHeaders},Signature=${signature}`
+}
+
+/** A presigned GET address: the signature travels in the query, so whoever holds the address can read the object until it expires. */
+export function presignV4(input: {
+  origin: string
+  host: string
+  path: string
+  accessKeyId: string
+  secretAccessKey: string
+  region: string
+  amzDate: string
+  seconds: number
+}): string {
+  const day = input.amzDate.slice(0, 8)
+  const scope = `${day}/${input.region}/s3/aws4_request`
+  const query: Record<string, string> = {
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': `${input.accessKeyId}/${scope}`,
+    'X-Amz-Date': input.amzDate,
+    'X-Amz-Expires': String(Math.round(input.seconds)),
+    'X-Amz-SignedHeaders': 'host',
+  }
+  const canonicalQuery = Object.keys(query)
+    .sort()
+    .map((k) => `${encodeS3(k, false)}=${encodeS3(query[k]!, false)}`)
+    .join('&')
+  const canonical = ['GET', encodeS3(input.path, true), canonicalQuery, `host:${input.host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n')
+  const toSign = ['AWS4-HMAC-SHA256', input.amzDate, scope, sha256(canonical)].join('\n')
+  const key = hmac(hmac(hmac(hmac(`AWS4${input.secretAccessKey}`, day), input.region), 's3'), 'aws4_request')
+  const signature = createHmac('sha256', key).update(toSign).digest('hex')
+  return `${input.origin}${encodeS3(input.path, true)}?${canonicalQuery}&X-Amz-Signature=${signature}`
 }
 
 async function hashFile(file: string): Promise<string> {
@@ -179,6 +212,18 @@ export function s3Store(config: S3Config): BlobStore {
       // deleting what is already gone is fine
       if (res.status !== 204 && res.status !== 200 && res.status !== 404) return fail(`delete ${key}`, res)
       await (res.body as Readable & { dump(): Promise<void> }).dump()
+    },
+    link(key, seconds) {
+      return presignV4({
+        origin: base.origin,
+        host: base.host,
+        path: `${root}/${prefix}${key}`,
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+        region: config.region,
+        amzDate: new Date().toISOString().replace(/[-:]|\.\d{3}/g, ''),
+        seconds,
+      })
     },
     async list(under) {
       const out: BlobInfo[] = []

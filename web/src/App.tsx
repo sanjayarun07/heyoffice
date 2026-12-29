@@ -18,8 +18,8 @@ import { MessageList } from './Messages'
 import { PreviewPanel } from './PreviewPanel'
 import { latestMtime, refreshDelay } from './previewFollow'
 import { Sidebar } from './Sidebar'
-import { Studio } from './Studio'
-import type { Example } from './studioExamples'
+import { Studio, StudioHero } from './Studio'
+import { MODES, type Example, type StudioMode } from './studioExamples'
 import { Tools } from './Tools'
 import { TOOLS_NEED } from './toolsList'
 
@@ -516,6 +516,13 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     }
   }, [])
 
+  const [studioMode, setStudioMode] = useState<StudioMode>('general')
+  const pickMode = useCallback((mode: StudioMode) => {
+    setStudioMode(mode)
+    const needs = MODES.find((m) => m.id === mode)?.needs ?? []
+    if (needs.length) setTools((t) => [...new Set([...t, ...needs])])
+  }, [])
+
   const reply = useCallback((text: string) => void send(text, []), [send])
 
   /** a tool from the Tools page: the pictures go into a new chat and the request is sent with them */
@@ -554,7 +561,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         user={user}
         onSignOut={onSignOut}
       />
-      <main className={`chat${home ? ' home' : shown ? ' page' : ''}`}>
+      <main className={`chat${home ? ' home' : shown === 'studio' ? ' home studio-home' : shown ? ' page' : ''}`}>
         <header className="topbar">
           <button
             className="icon-btn only-narrow"
@@ -579,7 +586,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         )}
 
         {shown === 'studio' ? (
-          <Studio servers={serverIds} onRecreate={recreate} />
+          <StudioHero servers={serverIds} mode={studioMode} onMode={pickMode} />
         ) : shown === 'tools' ? (
           <Tools servers={serverIds} onRun={runTool} />
         ) : empty ? (
@@ -620,6 +627,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           />
         )}
         {/* under the message box, which stays the same element when the first message is sent */}
+        {shown === 'studio' && <Studio servers={serverIds} onRecreate={recreate} />}
         {home && <EmptyState ready={config !== null} tools={modelHasTools ? tools : NO_TOOLS} onPick={pick} />}
       </main>
       {preview && activeId && (
