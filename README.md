@@ -88,6 +88,14 @@ image models (`HEYOFFICE_IMAGE_MODEL`, default `gemini-flash-image`;
   you added the star".
 - Attached images can be edited too. Up to 4 source images per edit, 20 MB each.
 
+### Brush edit
+
+Paint over part of a picture and say what should happen there ("remove the spoon", "make the mug deep blue"). The **Brush** button is on every picture in a chat, and **Brush edit** is on the Tools page for a picture from your device. Only the painted area changes.
+
+How it works (`server/tools/brush-lib.ts`): the painted area arrives as a mask, white where painted. The edit model is given the part of the picture around the paint, so it works at full detail on what matters, and its answer is laid back only where the mask is white, with a soft edge. Whatever the model does outside the paint is thrown away, so the rest of the picture is the original (exactly for PNG; a JPEG photo is saved again as a JPEG). A photo stored sideways with a rotation tag is turned upright first, the way the browser shows it. Through the API it is `edit_image` with `mask`: the path of an uploaded PNG of the same shape as the picture.
+
+Limits: the change cannot reach outside the paint, so paint a little generously around an object and its shadow; a very large painted area on a very large picture comes back softer, because edit models answer at about 2,000 pixels.
+
 ## Video
 
 The Video toggle turns the assistant into the director of a small production

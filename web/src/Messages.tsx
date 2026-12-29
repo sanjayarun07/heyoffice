@@ -1,4 +1,5 @@
 import {
+  Brush,
   AlertCircle,
   AtSign,
   Check,
@@ -54,12 +55,14 @@ const FileCard = memo(function FileCard({
   file,
   onPreview,
   onTag,
+  onBrush,
   tagged,
 }: {
   conversationId: string
   file: FileRef
   onPreview: (file: FileRef) => void
   onTag: (file: FileRef) => void
+  onBrush: (file: FileRef) => void
   tagged: boolean
 }) {
   const ext = extOf(file.path)
@@ -117,6 +120,12 @@ const FileCard = memo(function FileCard({
             <AtSign size={14} />
             {tagged ? 'Tagged' : 'Tag'}
           </button>
+          {ext !== 'gif' && (
+            <button className="tag-btn brush-btn" title="Paint over part of this picture and change only that part" onClick={() => onBrush(file)}>
+              <Brush size={14} />
+              Brush
+            </button>
+          )}
           <a
             className="icon-btn"
             href={api.fileUrl(conversationId, file.path, file.mtime)}
@@ -287,6 +296,7 @@ const Message = memo(function Message({
   live,
   onPreview,
   onTag,
+  onBrush,
   taggedPaths,
 }: {
   conversationId: string
@@ -294,6 +304,7 @@ const Message = memo(function Message({
   live: boolean
   onPreview: (file: FileRef) => void
   onTag: (file: FileRef) => void
+  onBrush: (file: FileRef) => void
   taggedPaths: Set<string>
 }) {
   if (message.role === 'user') {
@@ -355,6 +366,7 @@ const Message = memo(function Message({
               file={f}
               onPreview={onPreview}
               onTag={onTag}
+              onBrush={onBrush}
               tagged={taggedPaths.has(f.path)}
             />
           ))}
@@ -378,6 +390,7 @@ export function MessageList({
   loading,
   onPreview,
   onTag,
+  onBrush,
   taggedPaths,
   onReply,
 }: {
@@ -387,6 +400,7 @@ export function MessageList({
   loading: boolean
   onPreview: (file: FileRef) => void
   onTag: (file: FileRef) => void
+  onBrush: (file: FileRef) => void
   taggedPaths: Set<string>
   /** sends a short reply for the person, such as the go-ahead for a plan */
   onReply: (text: string) => void
@@ -433,6 +447,7 @@ export function MessageList({
             live={running && m.id === lastId}
             onPreview={onPreview}
             onTag={onTag}
+            onBrush={onBrush}
             taggedPaths={taggedPaths}
           />
         ))}

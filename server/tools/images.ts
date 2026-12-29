@@ -8,6 +8,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { NothingPainted, brushEdit } from './brush-lib'
 import { MATURE, allMadeHere, refusal, screen } from './mature-lib'
 import { GATEWAY_URL, gatewayKey } from '../config'
 import {
@@ -51,6 +52,7 @@ const INSTRUCTIONS = [
   'An edit never replaces its source: it is saved as the next version (name, name-2, name-3), so earlier versions stay available to go back to or branch from.',
   'This chat keeps a history of its pictures. When the person refers to one loosely ("the second logo", "the one before you added the star", "the photo I sent"), list_images shows every picture in order with the instruction that produced it and what it was made from, which is how to tell them apart without guessing. Pictures the person tagged in a message are named in that message; use exactly those.',
   `Three jobs have a model of their own, chosen with edit_image's method: ${Object.entries(METHODS).map(([k, m]) => `${k} gives ${m.about}`).join('; ')}. Use them when the person asks for exactly that; an ordinary edit cannot add real resolution or true transparency. They are slower, about a minute.`,
+  'A brush edit is an edit with a mask: the person painted over part of a picture and their message names the mask file. Pass that picture alone as images and the mask as mask, and write the prompt as what should happen in the painted area. Only that area changes; the rest of the picture is kept as it was. Without a mask from the person, do not invent one: make an ordinary edit.',
   'An edit can draw on several pictures at once: pass them all and say in the prompt what each one is for ("the first image is the product, the second is the background"). For a change with many parts, one clear instruction that lists every part usually works; if a result gets one part wrong, edit that result again for just that part.',
   'Results come back to you as a picture once. Later in a long chat older pictures are no longer in view; use view_image when you need to look at one again, including pictures the person attached.',
   `Saved pictures can be placed into documents by their path. Limits: up to ${MAX_INPUT_IMAGES} source pictures per edit, each at most ${MAX_INPUT_BYTES / 1048576} MB, PNG, JPEG, WebP or GIF.`,
@@ -86,6 +88,10 @@ const TOOLS = [
           description: `Paths of the source images in this chat's files, such as "${IMAGE_DIR}/cafe-logo.jpg" or an attached "photo.png". The first is the one being changed.`,
         },
         prompt: { type: 'string', description: 'What to change and what to keep as it is. Not needed with a method.' },
+        mask: {
+          type: 'string',
+          description: 'For a brush edit: the path of the mask the person painted over the first image (white where they painted), as given in their message. The change is made only inside the painted area and the rest of the picture is kept as it was, so write the prompt as what should happen in that area, e.g. "remove the spoon" or "make the mug deep blue". One source image, no method.',
+        },
         method: {
           type: 'string',
           enum: Object.keys(METHODS),
@@ -202,6 +208,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const problem = methodProblem(method, paths.length)
       if (problem) return fail(problem)
     }
+    const maskPath = typeof args.mask === 'string' ? args.mask.trim() : ''
+    if (maskPath && method) return fail('A brush edit (mask) is a plain edit: leave out the method.')
+    if (maskPath && paths.length !== 1) return fail('A brush edit (mask) changes one picture: give exactly one image.')
     const sources = await Promise.all(paths.map((p) => loadImage(ROOT, p)))
     // The unfiltered edit model is used only on pictures made in this chat. An uploaded photo may show a real
     // person, so it goes to the ordinary model, which keeps its own filter.
@@ -212,6 +221,37 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (lane) {
       const verdict = await screen(GATEWAY_URL, key, CHECK_MODEL, prompt, extra.signal)
       if (!verdict.allow) return fail(refusal(verdict))
+    }
+    if (maskPath) {
+      // The model works on the part of the picture around the paint, and its answer is laid back only where
+      // the person painted: the rest of the picture stays as it was.
+      const original = await resolveInside(ROOT, paths[0]!)
+      const maskFile = await resolveInside(ROOT, maskPath)
+      const jpeg = sources[0]!.ext === 'jpg' || sources[0]!.ext === 'jpeg'
+      let done
+      try {
+        done = await brushEdit(
+          original,
+          maskFile,
+          prompt,
+          (piece, request) => edit(GATEWAY_URL, key, lane ? MATURE_EDIT_MODEL : EDIT_MODEL, request, [{ bytes: piece, mimeType: 'image/png', ext: 'png', path: paths[0]! }], extra.signal),
+          jpeg,
+          extra.signal,
+        )
+      } catch (err) {
+        if (err instanceof NothingPainted) return fail('Nothing is painted on that mask, so there is no area to change. Ask the person to paint over the part they want changed.')
+        throw err
+      }
+      const result = jpeg ? { bytes: done.bytes, mimeType: 'image/jpeg', ext: 'jpg' } : { bytes: done.bytes, mimeType: 'image/png', ext: 'png' }
+      const stem = typeof args.file_name === 'string' && args.file_name.trim() ? stemFrom(args.file_name, prompt) : stemOfPath(paths[0]!)
+      const path = await saveImage(ROOT, stem, result)
+      await record(ROOT, { path, how: 'edited', prompt: `Brush edit: ${prompt}`, sources: paths, at: Date.now() })
+      const note = done.offShape ? ' The model answered in a different shape than it was given, so check that the change lines up with its surroundings.' : ''
+      return shown(
+        `Saved as ${path} (brush edit of ${paths[0]}: changed only the painted area, ${Math.max(1, Math.round(done.share * 100))}% of the picture${lane ? '; unfiltered model' : ''}).${note} Look at it: if the change is not what was asked, or shows an edge, say so rather than calling it done.`,
+        result,
+        path,
+      )
     }
     const image = method
       ? await editPatiently(GATEWAY_URL, key, METHODS[method as Method].model, prompt, sources, extra.signal)

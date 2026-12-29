@@ -87,6 +87,16 @@ A result is handed over once, kept for an hour, and lost if the server restarts 
 files it had already saved stay). A chat runs up to 4 direct calls at a time. Picture, video, voice and
 music tools spend the account's gateway credit, exactly as they do for the assistant.
 
+### Brush edit (change one area of a picture)
+
+Upload a mask (a PNG of the same shape as the picture: white where the change goes, black elsewhere), then call `edit_image` with it:
+
+```json
+{ "name": "edit_image", "arguments": { "images": ["images/mug.png"], "mask": "brush-mask.png", "prompt": "Make the mug deep blue" } }
+```
+
+Only the white area changes; the rest of the picture is kept. One picture per call, no `method`. A mask with nothing white is refused.
+
 ## Memory and library
 
 | Call | What it does |

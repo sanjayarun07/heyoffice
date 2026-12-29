@@ -7,6 +7,8 @@ interface Props {
   servers: string[] | null
   /** starts a chat with the pictures attached and the request sent; false when it could not start */
   onRun: (request: string, files: File[], needs: string[]) => Promise<boolean>
+  /** opens the brush screen with no picture chosen yet */
+  onBrush: () => void
 }
 
 const MAX_BYTES = 20 * 1024 * 1024
@@ -14,7 +16,7 @@ const MAX_VIDEO_BYTES = 40 * 1024 * 1024
 const GROUPS: Array<Tool['group']> = ['Marketing', 'Image', 'Video', 'Camera and light']
 
 /** One-step picture tools: choose one, add a picture, and it runs in a new chat. */
-export const Tools = memo(function Tools({ servers, onRun }: Props) {
+export const Tools = memo(function Tools({ servers, onRun, onBrush }: Props) {
   const [open, setOpen] = useState<Tool | null>(null)
   const available = servers?.includes(TOOLS_NEED) ?? false
 
@@ -34,7 +36,7 @@ export const Tools = memo(function Tools({ servers, onRun }: Props) {
             <ul className="studio-grid">
               {TOOLS.filter((t) => t.group === group && (!servers || (t.needs ?? []).every((n) => servers.includes(n)))).map((t) => (
                 <li key={t.id} className="studio-card">
-                  <button className="tool-card" onClick={() => setOpen(t)} disabled={!available}>
+                  <button className="tool-card" onClick={() => (t.brush ? onBrush() : setOpen(t))} disabled={!available}>
                     <span className="tool-pair" aria-hidden="true">
                       <img src={t.before} alt="" loading="lazy" decoding="async" />
                       {t.after && <img src={t.after} alt="" loading="lazy" decoding="async" />}

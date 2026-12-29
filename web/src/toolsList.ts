@@ -29,6 +29,8 @@ export interface Tool {
   required?: boolean
   inputs: ToolInput[]
   field?: ToolField
+  /** opens the brush screen instead of the usual form */
+  brush?: boolean
   /** done by a slower single-purpose model: about a minute, not seconds */
   slow?: boolean
   /** the request sent with the pictures; `value` is the field's text */
@@ -190,6 +192,17 @@ TOOLS.push(
     inputs: [{ label: 'Your picture' }],
     field: { label: 'The change', placeholder: 'e.g. make the sofa dark green', fallback: 'improve the light and colour so it looks professionally shot' },
     prompt: (v) => `Change the attached picture: ${v}. Keep everything else exactly as it is. ${keep}`,
+  },
+  {
+    id: 'brush',
+    group: 'Image',
+    title: 'Brush edit',
+    tagline: 'Paint over one part and change only that part',
+    before: '/studio/brush-before.jpg',
+    after: '/studio/brush-after.jpg',
+    brush: true,
+    inputs: [{ label: 'Your picture' }],
+    prompt: () => '',
   },
   {
     id: 'erase',

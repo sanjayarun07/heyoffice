@@ -18,7 +18,8 @@ describe('tools page', () => {
 
   it('writes a complete request with or without the optional detail', () => {
     // a tool whose field is required is never sent empty: the Run button stays off
-    for (const t of TOOLS.filter((x) => !x.required)) {
+    // the brush tool has a screen of its own and writes its request there
+    for (const t of TOOLS.filter((x) => !x.required && !x.brush)) {
       const empty = requestFor(t, '   ')
       expect(empty, t.id).not.toMatch(/undefined|: \.|:  /)
       expect(empty, t.id).toContain('attached')

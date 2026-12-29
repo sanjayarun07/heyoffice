@@ -1,6 +1,7 @@
 import { LayoutGrid, Menu, SquarePen } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  baseName,
   MAX_TAGS,
   api,
   isPicture,
@@ -22,6 +23,8 @@ import { Sidebar } from './Sidebar'
 import { Studio, StudioHero } from './Studio'
 import { MODES, type Example, type StudioMode } from './studioExamples'
 import { Tools } from './Tools'
+import { BrushEditor } from './BrushEditor'
+import { brushRequest } from './brushLib'
 import { TOOLS_NEED } from './toolsList'
 
 export interface PreviewTarget {
@@ -557,6 +560,35 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     },
     [tools, upload, send],
   )
+  /** the brush screen: on a picture of the open chat, or with none chosen yet (from the Tools page) */
+  const [brush, setBrush] = useState<{ file?: FileRef; id?: string } | null>(null)
+  const openBrush = useCallback((file: FileRef) => setBrush({ file, id: activeRef.current ?? undefined }), [])
+  const pickBrush = useCallback(() => setBrush({}), [])
+  const closeBrush = useCallback(() => setBrush(null), [])
+  const applyBrush = useCallback(
+    async (mask: Blob, wish: string, picked?: File): Promise<boolean> => {
+      const withTools = [...new Set([...tools, TOOLS_NEED])]
+      try {
+        let id = brush?.id
+        let path = brush?.file?.path
+        if (picked) {
+          const up = await upload(picked)
+          id = up.id
+          path = up.file.path
+        }
+        if (!id || !path) return false
+        const painted = await upload(new File([mask], 'brush-mask.png', { type: 'image/png' }), id)
+        setTools(withTools)
+        const ok = await send(brushRequest(path, painted.file.path, wish), [painted.file], [], withTools)
+        if (ok) setBrush(null)
+        return ok
+      } catch (err) {
+        setBanner((err as Error).message)
+        return false
+      }
+    },
+    [brush, tools, upload, send],
+  )
   const shown: Page = activeId ? null : page
   const title = shown === 'studio' ? 'Media studio' : shown === 'tools' ? 'Tools' : (conversations.find((c) => c.id === activeId)?.title ?? 'New chat')
   const modelHasTools = config?.models.find((m) => m.id === model)?.tools ?? true
@@ -617,7 +649,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         {shown === 'studio' ? (
           <StudioHero servers={serverIds} mode={studioMode} onMode={pickMode} />
         ) : shown === 'tools' ? (
-          <Tools servers={serverIds} onRun={runTool} />
+          <Tools servers={serverIds} onRun={runTool} onBrush={pickBrush} />
         ) : empty ? (
           <Hero />
         ) : (
@@ -628,6 +660,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             loading={loading}
             onPreview={openPreview}
             onTag={toggleTag}
+            onBrush={openBrush}
             taggedPaths={taggedPaths}
             onReply={reply}
           />
@@ -679,6 +712,16 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           onClose={closePreview}
           onError={setBanner}
           canOpenInEditor={config?.desktopEditor === true}
+        />
+      )}
+      {brush && (
+        <BrushEditor
+          // a new screen for each picture, so nothing painted on one carries to the next
+          key={brush.file?.path ?? 'pick'}
+          src={brush.file && brush.id ? api.fileUrl(brush.id, brush.file.path, brush.file.mtime) : undefined}
+          name={brush.file ? baseName(brush.file.path) : undefined}
+          onClose={closeBrush}
+          onApply={applyBrush}
         />
       )}
     </div>
