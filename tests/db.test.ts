@@ -14,7 +14,7 @@ async function reachable(): Promise<boolean> {
   const client = new pg.Client({ connectionString: URL, connectionTimeoutMillis: 2000 })
   try {
     await client.connect()
-    await client.query('drop table if exists ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
+    await client.query('drop table if exists ho_api_keys, ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     return true
   } catch {
     return false
@@ -140,6 +140,24 @@ function suite(name: string, make: () => Promise<Backend>, enabled: boolean): vo
       await b.deleteSessionsOf('user-1')
       expect(await b.getSession('t2')).toBeUndefined()
       expect(await b.getSession('t3')).toEqual({ userId: 'user-2', expiresAt: FAR + 7 })
+    })
+
+    it('keeps access keys by hash, lists them per account and removes only the owner\'s', async () => {
+      const key = (n: number, userId: string) => ({ id: `key-${n}`, userId, name: `Key ${n}`, prefix: 'ho_abcd', createdAt: 1000 + n })
+      await b.putApiKey('h1', key(1, 'user-1'))
+      await b.putApiKey('h2', key(2, 'user-1'))
+      await b.putApiKey('h3', key(3, 'user-2'))
+      expect(await b.apiKeyByHash('h1')).toMatchObject({ id: 'key-1', userId: 'user-1', name: 'Key 1', prefix: 'ho_abcd', createdAt: 1001 })
+      expect((await b.apiKeyByHash('h1'))!.lastUsedAt).toBeUndefined()
+      expect(await b.apiKeyByHash('nope')).toBeUndefined()
+      expect((await b.apiKeysOf('user-1')).map((k) => k.id)).toEqual(['key-1', 'key-2'])
+      await b.touchApiKey('key-1', 5000)
+      expect((await b.apiKeyByHash('h1'))!.lastUsedAt).toBe(5000)
+      // another account cannot remove it
+      expect(await b.deleteApiKey('user-2', 'key-1')).toBe(false)
+      expect(await b.deleteApiKey('user-1', 'key-1')).toBe(true)
+      expect(await b.apiKeyByHash('h1')).toBeUndefined()
+      expect((await b.apiKeysOf('user-2')).map((k) => k.id)).toEqual(['key-3'])
     })
 
     it('counts failed sign-ins inside the window', async () => {
@@ -274,7 +292,7 @@ describe.skipIf(!havePostgres)('postgres only', () => {
   it('creates its tables when two processes start together', async () => {
     const c = new pg.Client({ connectionString: URL })
     await c.connect()
-    await c.query('drop table if exists ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
+    await c.query('drop table if exists ho_api_keys, ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     await c.end()
     const started = await Promise.all([postgresBackend(URL), postgresBackend(URL), postgresBackend(URL)])
     expect(await started[0]!.userCount()).toBe(0)

@@ -20,6 +20,17 @@ export interface User {
   googleSub?: string
 }
 
+/** An access key for the API and the MCP endpoint. Only the hash of the key itself is stored. */
+export interface ApiKey {
+  id: string
+  userId: string
+  name: string
+  /** the first characters of the key, shown so its owner can tell keys apart */
+  prefix: string
+  createdAt: number
+  lastUsedAt?: number
+}
+
 export interface StoredSession {
   userId: string
   expiresAt: number
@@ -58,6 +69,13 @@ export interface Backend {
   getSession(tokenHash: string): Promise<StoredSession | undefined>
   deleteSession(tokenHash: string): Promise<void>
   deleteSessionsOf(userId: string): Promise<void>
+
+  putApiKey(tokenHash: string, key: ApiKey): Promise<void>
+  apiKeyByHash(tokenHash: string): Promise<ApiKey | undefined>
+  apiKeysOf(userId: string): Promise<ApiKey[]>
+  /** false when the account has no key with that id */
+  deleteApiKey(userId: string, id: string): Promise<boolean>
+  touchApiKey(id: string, at: number): Promise<void>
 
   /** failed sign-ins under this key since the given time */
   failures(key: string, since: number): Promise<number>
@@ -159,6 +177,11 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
   }
   const saveSessions = (): Promise<void> =>
     persist(sessionsFile, JSON.stringify(Object.fromEntries(sessions ?? [])), dataDir, 0o600)
+  const keysFile = join(dataDir, 'apikeys.json')
+  let apiKeys: Map<string, ApiKey> | undefined
+  const loadKeys = async (): Promise<Map<string, ApiKey>> =>
+    (apiKeys ??= new Map(Object.entries(await readJson<Record<string, ApiKey>>(keysFile, {}))))
+  const saveKeys = (): Promise<void> => persist(keysFile, JSON.stringify(Object.fromEntries(apiKeys ?? [])), dataDir, 0o600)
   const memoriesFile = join(dataDir, 'memories.json')
   let memories: Record<string, Memory[]> | undefined
   const loadMemories = async (): Promise<Record<string, Memory[]>> =>
@@ -226,6 +249,31 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
       const i = list.findIndex((u) => u.id === user.id)
       if (i >= 0) list[i] = user
       await saveUsers()
+    },
+
+    putApiKey: async (hash, key) => {
+      ;(await loadKeys()).set(hash, key)
+      await saveKeys()
+    },
+    apiKeyByHash: async (hash) => (await loadKeys()).get(hash),
+    apiKeysOf: async (userId) => [...(await loadKeys()).values()].filter((k) => k.userId === userId).sort((a, b) => a.createdAt - b.createdAt),
+    deleteApiKey: async (userId, id) => {
+      const all = await loadKeys()
+      for (const [hash, k] of all) {
+        if (k.id !== id || k.userId !== userId) continue
+        all.delete(hash)
+        await saveKeys()
+        return true
+      }
+      return false
+    },
+    touchApiKey: async (id, at) => {
+      for (const k of (await loadKeys()).values()) {
+        if (k.id !== id) continue
+        k.lastUsedAt = at
+        await saveKeys()
+        return
+      }
     },
 
     putSession: async (key, session) => {
@@ -380,6 +428,16 @@ create table if not exists ho_sessions (
   expires_at bigint not null
 );
 create index if not exists ho_sessions_user on ho_sessions(user_id);
+create table if not exists ho_api_keys (
+  token_hash text primary key,
+  id text not null unique,
+  user_id text not null references ho_users(id) on delete cascade,
+  name text not null,
+  prefix text not null,
+  created_at bigint not null,
+  last_used_at bigint
+);
+create index if not exists ho_api_keys_user on ho_api_keys(user_id);
 create table if not exists ho_failures (
   key text not null,
   at bigint not null
@@ -414,6 +472,23 @@ create table if not exists ho_references (
 );
 create unique index if not exists ho_references_name on ho_references(user_id, lower(name));
 `
+
+interface KeyRow {
+  id: string
+  user_id: string
+  name: string
+  prefix: string
+  created_at: string
+  last_used_at: string | null
+}
+const keyOf = (r: KeyRow): ApiKey => ({
+  id: r.id,
+  userId: r.user_id,
+  name: r.name,
+  prefix: r.prefix,
+  createdAt: Number(r.created_at),
+  lastUsedAt: r.last_used_at === null ? undefined : Number(r.last_used_at),
+})
 
 interface UserRow {
   id: string
@@ -479,6 +554,22 @@ export async function postgresBackend(url: string): Promise<Backend> {
         'update ho_users set email=$2, name=$3, password_salt=$4, password_hash=$5, google_sub=$6 where id=$1',
         [u.id, u.email, u.name, u.password?.salt ?? null, u.password?.hash ?? null, u.googleSub ?? null],
       )
+    },
+
+    putApiKey: async (hash, k) => {
+      await q('insert into ho_api_keys (token_hash, id, user_id, name, prefix, created_at) values ($1,$2,$3,$4,$5,$6)', [
+        hash, k.id, k.userId, k.name, k.prefix, k.createdAt,
+      ])
+    },
+    apiKeyByHash: async (hash) => {
+      const r = (await q<KeyRow>('select id, user_id, name, prefix, created_at, last_used_at from ho_api_keys where token_hash = $1', [hash])).rows[0]
+      return r && keyOf(r)
+    },
+    apiKeysOf: async (userId) =>
+      (await q<KeyRow>('select id, user_id, name, prefix, created_at, last_used_at from ho_api_keys where user_id = $1 order by created_at', [userId])).rows.map(keyOf),
+    deleteApiKey: async (userId, id) => (await q('delete from ho_api_keys where user_id = $1 and id = $2', [userId, id])).rowCount === 1,
+    touchApiKey: async (id, at) => {
+      await q('update ho_api_keys set last_used_at = $2 where id = $1', [id, at])
     },
 
     putSession: async (key, s) => {

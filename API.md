@@ -1,0 +1,103 @@
+# HeyOffice API and MCP
+
+Everything the HeyOffice page does is a call to this API, and every call accepts an access key, so a
+program can do whatever a signed-in person can. AI apps can use the same features through the MCP endpoint.
+
+## Access keys
+
+Make a key on the HeyOffice page: sidebar, **API and MCP**, **Create key**. The key (`ho_…`) is shown once;
+only its hash is stored. A key acts as the account that made it: it reads that account's chats and files and
+spends its credit. An account holds up to 10 keys, and removing one stops it at once.
+
+Send the key on every request:
+
+```
+Authorization: Bearer ho_…
+```
+
+Keys are made, listed and removed only from a signed-in browser (`/api/keys`); a key cannot manage keys.
+Errors are JSON, `{"error": "…"}`, with the usual status codes (400 bad input, 401 no or wrong key, 404 not
+found or not yours, 409 the chat is busy, 413 too large, 429 too many calls at once).
+
+## MCP endpoint
+
+`POST /mcp` is a Streamable HTTP MCP server (stateless, JSON answers), signed with the same key.
+
+```bash
+claude mcp add --transport http heyoffice https://YOUR-HOST/mcp --header "Authorization: Bearer ho_…"
+```
+
+| Tool | What it does |
+|---|---|
+| `send_message` | Hand a job to the assistant. Starts a chat when no `conversation_id` is given. Waits up to `wait_seconds` (0 to 50, default 30). |
+| `get_conversation` | Whether a chat is still working, its latest reply, steps and files. |
+| `list_conversations`, `stop_conversation`, `delete_conversation` | Manage chats. |
+| `list_models` | Models and tool groups a chat can use. |
+| `list_files`, `get_file`, `upload_file` | Files of a chat. Text and pictures come back inline; other files as an address to fetch with the key. Uploads up to 8 MB. |
+| `get_workspace` | Every picture, clip and sound with how it was made and from what. |
+| `list_tools`, `call_tool`, `get_tool_result` | Call one tool directly, without the assistant (below). |
+| `list_memory`, `remove_memory`, `list_library` | What is remembered across chats, and saved reference pictures. |
+
+Long work never blocks a call: an answer that says it is still running names the tool to call next.
+
+## Chats
+
+| Call | What it does |
+|---|---|
+| `GET /api/config` | Models, the default model, tool groups. |
+| `GET /api/conversations` | The account's chats, newest first. |
+| `POST /api/conversations` `{model?, tools?}` | Start a chat. `tools` is a list of tool group ids; default all. |
+| `GET /api/conversations/:id` | The chat with its messages, `running`, and `files`. |
+| `PATCH /api/conversations/:id` `{title?, model?, tools?}` | Rename, or change model or tools. |
+| `DELETE /api/conversations/:id` | Delete the chat and its files. |
+| `POST /api/conversations/:id/messages` `{text, attachments?, tagged?, model?, tools?}` | Send a message. Answers 202 at once; the turn runs on the server. `attachments` and `tagged` are file paths in the chat. |
+| `GET /api/conversations/:id/events` | Server-sent events for the running turn: text as it is written, steps, files, then `done`. |
+| `POST /api/conversations/:id/stop` | Stop the running turn. |
+
+To wait for a reply without the event stream, poll `GET /api/conversations/:id` until `running` is false.
+
+## Files and workspace
+
+| Call | What it does |
+|---|---|
+| `POST /api/conversations/:id/upload?name=report.docx` | Upload a file as the request body, up to 50 MB. Answers `{file: {path, size}}`. |
+| `GET /api/conversations/:id/file?path=…` | Download a file. Supports `Range`. |
+| `GET /api/conversations/:id/preview?path=…` | A preview of a document: page pictures for Office files and PDFs. |
+| `GET /api/conversations/:id/workspace` | Pictures, clips and sounds with `how`, `prompt`, `sources`, `seconds`. |
+
+## Calling a tool directly
+
+The assistant's tools can be called one at a time, in a chat's files, with inputs you choose: image
+generation and editing, video clips, talking photos, voice, music, motion graphics, captions, assembly,
+Office documents (create, read, edit, render, convert), web search and page reading.
+
+| Call | What it does |
+|---|---|
+| `GET /api/conversations/:id/tools` | Every tool with its description and input schema. |
+| `POST /api/conversations/:id/tools/call` `{name, arguments, wait_seconds?}` | Run one tool. 200 with `{status: "done", text, isError, images, files}`, or 202 with `{status: "running", job}` when it is not finished within `wait_seconds` (0 to 50, default 30). |
+| `GET /api/conversations/:id/tools/jobs/:job?wait_seconds=…` | Collect a running call's result. |
+
+```bash
+curl -X POST https://YOUR-HOST/api/conversations/$ID/tools/call \
+  -H "Authorization: Bearer ho_…" -H "Content-Type: application/json" \
+  -d '{"name":"motion_graphic","arguments":{"seconds":3,"layers":[{"kind":"text","text":"Hello"}]}}'
+```
+
+A result is handed over once, kept for an hour, and lost if the server restarts while the call runs (the
+files it had already saved stay). A chat runs up to 4 direct calls at a time. Picture, video, voice and
+music tools spend the account's gateway credit, exactly as they do for the assistant.
+
+## Memory and library
+
+| Call | What it does |
+|---|---|
+| `GET /api/memory` | Notes remembered across chats. |
+| `DELETE /api/memory/:id`, `DELETE /api/memory` | Forget one, or all. |
+| `GET /api/library`, `GET /api/library/:id/image`, `DELETE /api/library/:id` | Saved reference pictures. |
+
+## Limits
+
+- There is no per-key spending limit or rate limit yet: a key can spend as much as its account can in the page.
+- Keys have no scopes: every key has the account's full access.
+- The MCP endpoint keeps no session, so it sends no progress notifications; use `wait_seconds` and the
+  follow-up tools.

@@ -18,7 +18,13 @@ import {
 } from './config'
 import {
   PUBLIC_URL,
+  MAX_API_KEYS,
+  bearerKey,
+  createApiKey,
   currentUser,
+  listApiKeys,
+  removeApiKey,
+  requireSessionUser,
   googleCallback,
   googleEnabled,
   googleStart,
@@ -38,6 +44,8 @@ import { MAX_MEMORIES } from './memory'
 import { MAX_REFERENCES } from './library'
 import { removeRemoteFiles, syncFiles } from './filesync'
 import { workspaceOf } from './workspace'
+import { MAX_WAIT_SECONDS, callDirectTool, directJob, listDirectTools } from './direct'
+import { handlePublicMcp } from './public-mcp'
 import { handOver, isRunning, runningCount, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
   HttpError,
@@ -119,14 +127,14 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(text)
 }
 
-async function readJson<T>(req: IncomingMessage): Promise<T> {
+async function readJson<T>(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<T> {
   if (!/^application\/json\b/.test(req.headers['content-type'] ?? ''))
     throw new HttpError(415, 'Expected application/json')
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length
-    if (size > 2 * 1024 * 1024) throw new HttpError(413, 'Request too large')
+    if (size > maxBytes) throw new HttpError(413, 'Request too large')
     chunks.push(chunk)
   }
   let body: unknown
@@ -231,6 +239,26 @@ async function sendFile(
   await pipeline(createReadStream(path), res).catch(ignoreClosed)
 }
 
+/** The address this server reaches itself by, for the MCP endpoint's calls into the API. */
+const SELF_URL = `http://${['', '0.0.0.0', '::'].includes(HOST) ? '127.0.0.1' : HOST.includes(':') ? `[${HOST}]` : HOST}:${PORT}`
+
+/** HeyOffice as an MCP server for other apps. Signed with an access key; a browser session is not accepted here. */
+async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'This endpoint answers POST requests only' }, id: null }))
+    return
+  }
+  const key = bearerKey(req)
+  if (!key || !(await currentUser(req))) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Bearer', 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Send a HeyOffice access key as "Authorization: Bearer <key>". Keys are made on the HeyOffice page under API and MCP.' }, id: null }))
+    return
+  }
+  // room for upload_file: an 8 MB file is about 11 MB once written as base64
+  await handlePublicMcp(req, res, await readJson(req, 12 * 1024 * 1024), key, SELF_URL, originOf(req))
+}
+
 async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? 'GET'
   const parts = url.pathname.split('/').filter(Boolean) // ['api', ...]
@@ -298,6 +326,21 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       // whether the page shows "Open in editor"
       desktopEditor: DESKTOP_EDITOR,
     })
+  }
+
+  // access keys for the API and the MCP endpoint: made, listed and removed from a signed-in browser only
+  if (parts[1] === 'keys') {
+    const owner = await requireSessionUser(req)
+    if (parts.length === 2 && method === 'GET') return send(res, 200, { keys: await listApiKeys(owner), max: MAX_API_KEYS })
+    if (parts.length === 2 && method === 'POST') {
+      const body = await readJson<{ name?: string }>(req)
+      return send(res, 201, await createApiKey(owner, body.name))
+    }
+    if (parts.length === 3 && method === 'DELETE') {
+      await removeApiKey(owner, parts[2]!)
+      return send(res, 200, { ok: true })
+    }
+    throw new HttpError(405, 'Method not allowed')
   }
 
   if (parts[1] === 'memory') {
@@ -495,6 +538,28 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     return send(res, 201, { file })
   }
 
+  // one tool called directly, without a chat turn: the same tools the assistant uses, in this chat's files
+  if (action === 'tools') {
+    const wait = (v: unknown): number => {
+      const n = Number(v)
+      return Number.isFinite(n) ? Math.min(MAX_WAIT_SECONDS, Math.max(0, n)) : 30
+    }
+    if (parts.length === 4 && method === 'GET') return send(res, 200, await listDirectTools(conv))
+    if (parts.length === 5 && parts[4] === 'call' && method === 'POST') {
+      const body = await readJson<{ name?: string; arguments?: Record<string, unknown>; wait_seconds?: number }>(req)
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      if (!name) throw new HttpError(400, 'name is required: a tool name from GET .../tools')
+      const args = body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments) ? body.arguments : {}
+      const answer = await callDirectTool(conv, name, args, wait(body.wait_seconds))
+      return send(res, answer.status === 'running' ? 202 : 200, answer)
+    }
+    if (parts.length === 6 && parts[4] === 'jobs' && method === 'GET') {
+      const answer = await directJob(parts[5]!, id, wait(url.searchParams.get('wait_seconds') ?? 0))
+      return send(res, answer.status === 'running' ? 202 : 200, answer)
+    }
+    throw new HttpError(404, 'Not found')
+  }
+
   if (action === 'workspace' && method === 'GET') return send(res, 200, { items: await workspaceOf(id) })
 
   if (action === 'file' && method === 'GET') {
@@ -619,7 +684,8 @@ const server = createServer((req, res) => {
       if (origin && !hostAllowed(origin.replace(/^https?:\/\//, '')))
         throw new HttpError(403, 'Forbidden origin')
       const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
-      if (url.pathname.startsWith('/api/')) await handleApi(req, res, url)
+      if (url.pathname === '/mcp') await handleMcp(req, res)
+      else if (url.pathname.startsWith('/api/')) await handleApi(req, res, url)
       else if (req.method === 'GET') await handleStatic(req, res, url)
       else throw new HttpError(405, 'Method not allowed')
     } catch (err) {

@@ -288,6 +288,15 @@ background, and a garment from one picture on the person in another. They take a
 request the gateway times out on is sent once more. The models are `image-upscaler`, `background-remover`
 and `virtual-try-on`, or `HEYOFFICE_UPSCALE_MODEL`, `HEYOFFICE_CUTOUT_MODEL` and `HEYOFFICE_TRY_ON_MODEL`.
 
+## API and MCP
+
+Every feature is reachable from other programs. An access key (`ho_…`, made under **API and MCP** in the
+sidebar) signs any `/api` call with `Authorization: Bearer`, and `POST /mcp` serves the same features to AI
+apps as a Streamable HTTP MCP server: chat with the assistant, read and upload files, read the workspace, and
+call any single tool directly (`GET/POST /api/conversations/:id/tools…`). The MCP tools call the API with the
+caller's key, so the two cannot disagree about what a key may do. Only the hash of a key is stored, and keys
+are managed from a signed-in browser only. The calls are listed in [API.md](API.md).
+
 ## Memory across chats
 
 Each conversation starts fresh; memory is what carries over. It is a list of short notes per account (up to 60, 400 characters each), kept in `ho_memories` in Postgres or `data/memories.json` in file mode.

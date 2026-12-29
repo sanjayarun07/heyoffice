@@ -2726,3 +2726,93 @@ span.pill {
     display: none;
   }
 }
+
+/* ---------- API and MCP: access keys ---------- */
+.access-scroll {
+  flex: 1;
+  min-height: 0;
+  margin-top: var(--s4);
+  overflow-y: auto;
+}
+.access .memory-list {
+  flex: none;
+}
+.access-new {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+.access-new .field {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.access-new .btn-wide {
+  flex: none;
+  width: auto;
+  padding: 0 var(--s4);
+}
+.access-fresh {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin-bottom: var(--s4);
+  padding: var(--s3);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-control);
+  background: var(--accent-soft);
+  font-size: var(--t-footnote);
+}
+.access-fresh span {
+  color: var(--text-2);
+}
+.access-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+.access-copy code {
+  flex: 1;
+  min-width: 0;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  background: var(--bg);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: var(--t-footnote);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.access-code {
+  margin: var(--s2) 0 var(--s3);
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  background: var(--surface);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: var(--t-caption);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.access .memory-intro a {
+  color: var(--accent);
+}
+@media (max-width: 479px) {
+  /* a short screen: the whole sheet scrolls, so the list is not squeezed under the form */
+  .access .memory-body {
+    overflow-y: auto;
+  }
+  .access-scroll {
+    flex: none;
+    overflow: visible;
+  }
+  .access-new {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .access-new .btn-wide {
+    width: 100%;
+  }
+}

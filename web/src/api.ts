@@ -93,6 +93,14 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+export interface AccessKey {
+  id: string
+  name: string
+  prefix: string
+  createdAt: number
+  lastUsedAt?: number
+}
+
 export interface WorkspaceItem {
   path: string
   kind: 'image' | 'video' | 'audio'
@@ -121,6 +129,9 @@ export const api = {
       { signal },
     ),
   remove: (id: string) => request<{ ok: true }>(`/conversations/${id}`, { method: 'DELETE' }),
+  accessKeys: () => request<{ keys: AccessKey[]; max: number }>('/keys'),
+  createAccessKey: (name: string) => request<{ key: AccessKey; token: string }>('/keys', json('POST', { name })),
+  removeAccessKey: (id: string) => request<{ ok: true }>(`/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   memories: () => request<{ memories: Memory[]; max: number }>('/memory'),
   removeMemory: (id: string) => request<{ ok: true }>(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   clearMemories: () => request<{ ok: true }>('/memory', { method: 'DELETE' }),

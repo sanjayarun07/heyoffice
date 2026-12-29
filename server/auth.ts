@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { setting } from './config'
-import { db, type User } from './db'
+import { db, type ApiKey, type User } from './db'
 import { HttpError } from './store'
 
 export type { User } from './db'
@@ -143,7 +143,66 @@ async function startSession(res: ServerResponse, user: User): Promise<void> {
   appendCookie(res, cookie(SESSION_COOKIE, token, SESSION_MS))
 }
 
-export async function currentUser(req: IncomingMessage): Promise<User | undefined> {
+// ---------- access keys: the API and the MCP endpoint, for programs rather than browsers ----------
+
+export const API_KEY_PREFIX = 'ho_'
+export const MAX_API_KEYS = 10
+const TOUCH_EVERY_MS = 60_000
+const touched = new Map<string, number>()
+
+export interface PublicApiKey {
+  id: string
+  name: string
+  prefix: string
+  createdAt: number
+  lastUsedAt?: number
+}
+const publicKey = ({ id, name, prefix, createdAt, lastUsedAt }: ApiKey): PublicApiKey => ({ id, name, prefix, createdAt, lastUsedAt })
+
+/** The key in an Authorization header, when the request carries one of ours. */
+export function bearerKey(req: IncomingMessage): string | undefined {
+  const header = req.headers.authorization
+  if (typeof header !== 'string') return undefined
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim())
+  return match && match[1]!.startsWith(API_KEY_PREFIX) ? match[1] : undefined
+}
+
+export async function listApiKeys(user: User): Promise<PublicApiKey[]> {
+  return (await (await db()).apiKeysOf(user.id)).map(publicKey)
+}
+
+/** Makes a key. `token` is the key itself, returned this once: only its hash is kept. */
+export async function createApiKey(user: User, name: unknown): Promise<{ key: PublicApiKey; token: string }> {
+  const store = await db()
+  if ((await store.apiKeysOf(user.id)).length >= MAX_API_KEYS)
+    throw new HttpError(409, `An account can hold ${MAX_API_KEYS} access keys. Remove one first.`)
+  const label = (typeof name === 'string' ? name.trim() : '').slice(0, 60) || 'Access key'
+  const token = API_KEY_PREFIX + randomBytes(32).toString('base64url')
+  const key: ApiKey = { id: randomUUID(), userId: user.id, name: label, prefix: token.slice(0, 7), createdAt: Date.now() }
+  await store.putApiKey(tokenHash(token), key)
+  return { key: publicKey(key), token }
+}
+
+export async function removeApiKey(user: User, id: string): Promise<void> {
+  if (!(await (await db()).deleteApiKey(user.id, id))) throw new HttpError(404, 'No such access key')
+}
+
+async function userOfKey(token: string): Promise<User | undefined> {
+  const store = await db()
+  const key = await store.apiKeyByHash(tokenHash(token))
+  if (!key) return undefined
+  const now = Date.now()
+  // "last used" is for its owner to spot a forgotten key: once a minute is exact enough, and saves a write per request
+  if (now - (touched.get(key.id) ?? 0) > TOUCH_EVERY_MS) {
+    touched.set(key.id, now)
+    void store.touchApiKey(key.id, now).catch(() => undefined)
+  }
+  const user = await store.userById(key.userId)
+  return user && domainAllowed(user.email) ? user : undefined
+}
+
+/** Who a browser session belongs to. Access keys are not looked at: see currentUser. */
+export async function sessionUser(req: IncomingMessage): Promise<User | undefined> {
   const token = parseCookies(req)[SESSION_COOKIE]
   if (!token) return undefined
   const store = await db()
@@ -156,6 +215,20 @@ export async function currentUser(req: IncomingMessage): Promise<User | undefine
   }
   const user = await store.userById(session.userId)
   return user && domainAllowed(user.email) ? user : undefined
+}
+
+/** Who is asking: the owner of the access key the request carries, or else of its browser session. */
+export async function currentUser(req: IncomingMessage): Promise<User | undefined> {
+  const key = bearerKey(req)
+  return key ? userOfKey(key) : sessionUser(req)
+}
+
+/** For managing access keys: a browser session only, so that a leaked key cannot mint or remove keys. */
+export async function requireSessionUser(req: IncomingMessage): Promise<User> {
+  if (bearerKey(req)) throw new HttpError(403, 'Access keys are managed from the HeyOffice page, not with an access key')
+  const user = await sessionUser(req)
+  if (!user) throw new HttpError(401, 'Sign in to continue')
+  return user
 }
 
 export async function requireUser(req: IncomingMessage): Promise<User> {
