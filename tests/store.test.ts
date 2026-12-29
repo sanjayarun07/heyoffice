@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { HttpError, diffFiles, resolveInFiles, safeUploadName } from '../server/store'
 import { renderProblem } from '../server/preview'
-import { desktopEditorHere } from '../server/config'
+import { desktopEditorHere, isFileRequest } from '../server/config'
 
 const ID = '11111111-2222-3333-4444-555555555555'
 
@@ -80,5 +80,24 @@ describe('desktopEditorHere', () => {
     expect(desktopEditorHere('0.0.0.0', undefined)).toBe(false)
     expect(desktopEditorHere('192.168.1.20', undefined)).toBe(false)
     expect(desktopEditorHere('0.0.0.0', 'https://heyoffice.example.com')).toBe(false)
+  })
+})
+
+describe('isFileRequest', () => {
+  it('treats scripts, styles and pictures as files', () => {
+    expect(isFileRequest('assets/index-X4cHv-b7.js')).toBe(true)
+    expect(isFileRequest('assets/index-CzfNonc1.css')).toBe(true)
+    expect(isFileRequest('assets/anything')).toBe(true)
+    expect(isFileRequest('studio/ocean.mp4')).toBe(true)
+    expect(isFileRequest('favicon.ico')).toBe(true)
+    expect(isFileRequest('assets\\index-old.js')).toBe(true)
+  })
+  it('treats page addresses as pages', () => {
+    expect(isFileRequest('')).toBe(false)
+    expect(isFileRequest('studio')).toBe(false)
+    expect(isFileRequest('c/0b1f6c2e-7d1a-4f0e-9f57-3a1c2d4e5f60')).toBe(false)
+    expect(isFileRequest('index.html')).toBe(false)
+    expect(isFileRequest('v1.2/notes')).toBe(false)
+    expect(isFileRequest('some.folder/page')).toBe(false)
   })
 })

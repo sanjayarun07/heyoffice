@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import {
   HOST,
   desktopEditorHere,
+  isFileRequest,
   MAX_UPLOAD_BYTES,
   GENOFFICE_CLI,
   PORT,
@@ -558,8 +559,11 @@ async function handleStatic(req: IncomingMessage, res: ServerResponse, url: URL)
   }
   const rel = normalize(decoded).replace(/^[/\\]+/, '')
   let path = join(DIST, rel)
-  if (!path.startsWith(DIST + sep) || !existsSync(path) || !(await stat(path)).isFile())
+  if (!path.startsWith(DIST + sep) || !existsSync(path) || !(await stat(path)).isFile()) {
+    // a missing script or style sheet (one from a build long replaced) is not answered with the page
+    if (isFileRequest(rel)) throw new HttpError(404, 'Not found')
     path = join(DIST, 'index.html')
+  }
   if (!existsSync(path)) throw new HttpError(404, 'The web app is not built. Run `npm run dev`, or `npm run build` first.')
   const hashed = path.includes(`${sep}assets${sep}`)
   const cache = hashed ? 'public, max-age=31536000, immutable' : 'no-cache'

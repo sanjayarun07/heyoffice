@@ -17,6 +17,18 @@ export function desktopEditorHere(host: string, publicUrl: string | undefined): 
   return !publicUrl && /^(localhost|127\.0\.0\.1|::1|\[::1\])$/i.test(host.trim())
 }
 
+/**
+ * Whether a request for a path that is not among the built files is for a file (a script, a style sheet, a
+ * picture), not for a page of the app. A page address gets the app's page; a file must get "not found",
+ * because a browser handed the page in place of a script fails on it without saying why.
+ */
+export function isFileRequest(rel: string): boolean {
+  const path = rel.replace(/\\/g, '/')
+  if (path.startsWith('assets/')) return true
+  const ext = /\.([a-z0-9]{1,8})$/i.exec(path.slice(path.lastIndexOf('/') + 1))?.[1]?.toLowerCase()
+  return ext !== undefined && ext !== 'html' && ext !== 'htm'
+}
+
 export const DATA_DIR = resolve(process.env.HEYOFFICE_DATA ?? join(PROJECT_ROOT, 'data'))
 export const CONVERSATIONS_DIR = join(DATA_DIR, 'conversations')
 
