@@ -486,7 +486,17 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (action === 'preview' && method === 'GET') {
-    return send(res, 200, await getPreview(id, url.searchParams.get('path') ?? ''))
+    // the panel drops a request when a newer version of the file arrives: its render is then not worth finishing
+    const gone = new AbortController()
+    const onClose = (): void => {
+      if (!res.writableEnded) gone.abort()
+    }
+    res.once('close', onClose)
+    try {
+      return send(res, 200, await getPreview(id, url.searchParams.get('path') ?? '', gone.signal))
+    } finally {
+      res.off('close', onClose)
+    }
   }
 
   if (action === 'preview-image' && method === 'GET') {

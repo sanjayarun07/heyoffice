@@ -375,11 +375,17 @@ export async function callGenOffice(
   conversationId: string,
   name: string,
   args: Record<string, unknown>,
+  /**
+   * Aborted when nobody wants the result any more: a call still waiting its turn leaves the queue. One that has
+   * started runs to its end, because GenOffice finishes a render whether or not it is told to stop.
+   */
+  signal?: AbortSignal,
 ): Promise<ToolOutcome> {
   const conn = await getConn(BUILT_IN[0]!, conversationId)
+  signal?.throwIfAborted()
   conn.busy++
   try {
-    const result = await gated(conn.server, undefined, () =>
+    const result = await gated(conn.server, signal, () =>
       conn.client.callTool({ name, arguments: args }, undefined, { timeout: 5 * 60 * 1000 }),
     )
     const content = (Array.isArray(result.content) ? result.content : []) as Array<

@@ -16,6 +16,7 @@ import { Composer } from './Composer'
 import { EmptyState } from './EmptyState'
 import { MessageList } from './Messages'
 import { PreviewPanel } from './PreviewPanel'
+import { latestMtime, refreshDelay } from './previewFollow'
 import { Sidebar } from './Sidebar'
 import { Studio } from './Studio'
 import type { Example } from './studioExamples'
@@ -53,6 +54,43 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const [model, setModel] = useState('')
   const [tools, setTools] = useState<string[]>([])
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  // The open preview follows the file being edited, but not edit by edit: see previewFollow.ts
+  const previewRef = useRef(preview)
+  previewRef.current = preview
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  /** when the open preview was last loaded or refreshed */
+  const previewAt = useRef(0)
+  /** the newest version seen of the open file, waiting for its refresh */
+  const previewWant = useRef<PreviewTarget | null>(null)
+  const previewTimer = useRef<number | null>(null)
+  const refreshPreview = useCallback(() => {
+    previewTimer.current = null
+    const want = previewWant.current
+    previewWant.current = null
+    if (!want) return
+    previewAt.current = Date.now()
+    setPreview((p) => (p && p.path === want.path && p.mtime !== want.mtime ? want : p))
+  }, [])
+  const dropPreviewRefresh = useCallback(() => {
+    if (previewTimer.current) window.clearTimeout(previewTimer.current)
+    previewTimer.current = null
+    previewWant.current = null
+  }, [])
+  useEffect(() => dropPreviewRefresh, [dropPreviewRefresh])
+  // the turn is over: the preview shows the finished file, whatever was still waiting
+  const wasRunning = useRef(false)
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      dropPreviewRefresh()
+      previewAt.current = Date.now()
+      setPreview((p) => {
+        const mtime = p ? latestMtime(messagesRef.current, p.path) : undefined
+        return p && mtime !== undefined && mtime !== p.mtime ? { path: p.path, mtime } : p
+      })
+    }
+    wasRunning.current = running
+  }, [running, dropPreviewRefresh])
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [banner, setBanner] = useState<string | null>(null)
   /** changes when the person moves to another conversation, not when a draft becomes one: the composer keeps its attachments */
@@ -182,11 +220,15 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             break
           case 'files':
             patchStreaming((m) => ({ ...m, files: event.files }))
-            // an open preview follows the file as the assistant edits it
-            setPreview((p) => {
-              const hit = p && event.files.find((f) => f.path === p.path)
-              return hit && hit.mtime !== p.mtime ? { path: p.path, mtime: hit.mtime } : p
-            })
+            // an open preview follows the file as the assistant edits it, a refresh at a time rather than an edit at a time
+            {
+              const open = previewRef.current
+              const hit = open && event.files.find((f) => f.path === open.path)
+              if (hit && hit.mtime !== open.mtime) {
+                previewWant.current = { path: hit.path, mtime: hit.mtime }
+                previewTimer.current ??= window.setTimeout(refreshPreview, refreshDelay(Date.now(), previewAt.current))
+              }
+            }
             break
           case 'error':
             patchStreaming((m) => ({ ...m, error: event.message }))
@@ -234,7 +276,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       }
       detachRef.current = listen(id, onEvent, onDrop)
     },
-    [flushText, patchStreaming, load, refreshList],
+    [flushText, patchStreaming, load, refreshList, refreshPreview],
   )
 
   useEffect(() => {
@@ -430,9 +472,14 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     [newChat, refreshList],
   )
 
-  const openPreview = useCallback((file: { path: string; mtime: number }) => {
-    setPreview({ path: file.path, mtime: file.mtime })
-  }, [])
+  const openPreview = useCallback(
+    (file: { path: string; mtime: number }) => {
+      dropPreviewRefresh()
+      previewAt.current = Date.now()
+      setPreview({ path: file.path, mtime: file.mtime })
+    },
+    [dropPreviewRefresh],
+  )
   const closePreview = useCallback(() => setPreview(null), [])
   // Moving to another chat drops the last chat's messages in the same render, not in the effect after it:
   // otherwise they are drawn once under the new chat's id and its pictures and videos are requested from the wrong chat.

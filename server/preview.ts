@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { open, readdir, rm, stat } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { callGenOffice } from './mcp'
 import { HttpError, extOf, filesDir, resolveInFiles } from './store'
@@ -19,7 +19,14 @@ const TEXT_LIMIT = 200_000
 /** kept per conversation; older render folders are removed */
 const KEEP_RENDERS = 12
 
-const inFlight = new Map<string, Promise<Preview>>()
+/** A render in progress, shared by every request for the same version of the same file. */
+interface Flight {
+  job: Promise<Preview>
+  /** requests still waiting for it; when the last one leaves, a render that has not started yet is dropped */
+  waiting: number
+  cancel: AbortController
+}
+const inFlight = new Map<string, Flight>()
 
 function previewRoot(conversationId: string): string {
   // inside the files folder because the GenOffice tools may only write there; hidden, so it is never listed or served as a file
@@ -67,7 +74,11 @@ export function renderProblem(text: string): string {
   return text.trim().slice(0, 300) || 'the renderer gave no reason'
 }
 
-export async function getPreview(conversationId: string, relPath: string): Promise<Preview> {
+/**
+ * `signal` is the request going away (the tab closed, or the panel moved on to a newer version of the file).
+ * The request is answered at once, and a render nobody is waiting for any more is dropped if it has not started.
+ */
+export async function getPreview(conversationId: string, relPath: string, signal?: AbortSignal): Promise<Preview> {
   const abs = resolveInFiles(conversationId, relPath)
   const info = await stat(abs).catch(() => undefined)
   if (!info?.isFile()) throw new HttpError(404, 'File not found')
@@ -88,37 +99,87 @@ export async function getPreview(conversationId: string, relPath: string): Promi
     .update(`${relPath}\0${info.size}\0${info.mtimeMs}`)
     .digest('hex')
     .slice(0, 20)
+  if (signal?.aborted) throw new HttpError(499, GONE)
   const flightKey = `${conversationId}:${key}`
-  const running = inFlight.get(flightKey)
-  if (running) return running
-
-  const job = (async (): Promise<Preview> => {
-    const dir = join(previewRoot(conversationId), key)
-    const list = async (): Promise<string[]> =>
-      (await readdir(dir).catch(() => [] as string[]))
-        .filter((n) => n.toLowerCase().endsWith('.png'))
-        .sort(naturalSort)
-    let pages = await list()
-    if (!pages.length) {
-      const result = await callGenOffice(conversationId, 'render', {
-        file: abs,
-        out: dir,
-        // a readable page at panel width without multi-megabyte images
-        scale: 1,
-      })
-      if (result.isError) throw new HttpError(422, `This file could not be shown: ${renderProblem(result.text)}`)
-      pages = await list()
-      if (!pages.length) throw new HttpError(502, 'The renderer produced no pages')
-      void prune(conversationId, key).catch(() => undefined)
+  let flight = inFlight.get(flightKey)
+  if (!flight) {
+    const cancel = new AbortController()
+    const mine: Flight = { job: render(conversationId, abs, key, cancel.signal), waiting: 0, cancel }
+    flight = mine
+    inFlight.set(flightKey, mine)
+    const forget = (): void => {
+      if (inFlight.get(flightKey) === mine) inFlight.delete(flightKey)
     }
-    return { kind: 'images', key, pages }
-  })()
-  inFlight.set(flightKey, job)
-  try {
-    return await job
-  } finally {
-    inFlight.delete(flightKey)
+    mine.job.then(forget, forget)
   }
+  const shared = flight
+  shared.waiting++
+  let left = false
+  const leave = (): void => {
+    if (left) return
+    left = true
+    // Nobody is waiting any more. A render still queued behind others is dropped; one that has started
+    // finishes and its pages are kept, since the renderer cannot be stopped half way.
+    if (--shared.waiting === 0 && signal?.aborted) shared.cancel.abort(new Error(GONE))
+  }
+  // a request that goes away is answered at once, whether or not others keep the render going
+  let goneNow = (): void => undefined
+  const gone = new Promise<never>((_, reject) => {
+    goneNow = () => reject(new HttpError(499, GONE))
+  })
+  gone.catch(() => undefined)
+  const onAbort = (): void => {
+    leave()
+    goneNow()
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    return await Promise.race([shared.job, gone])
+  } catch (err) {
+    if (signal?.aborted) throw new HttpError(499, GONE)
+    // joined a render in the instant it was being dropped for someone else: this request still wants it
+    if (shared.cancel.signal.aborted) {
+      if (inFlight.get(flightKey) === shared) inFlight.delete(flightKey)
+      return await getPreview(conversationId, relPath, signal)
+    }
+    throw err
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    leave()
+  }
+}
+
+const GONE = 'The preview is no longer wanted'
+
+async function render(conversationId: string, abs: string, key: string, signal: AbortSignal): Promise<Preview> {
+  const dir = join(previewRoot(conversationId), key)
+  const list = async (from: string): Promise<string[]> =>
+    (await readdir(from).catch(() => [] as string[])).filter((n) => n.toLowerCase().endsWith('.png')).sort(naturalSort)
+  let pages = await list(dir)
+  if (pages.length) return { kind: 'images', key, pages }
+  // Rendered next to its final place and moved there whole: a render that fails half way must not leave a
+  // folder that the next request takes for a finished preview.
+  const tmp = `${dir}.part-${randomUUID().slice(0, 8)}`
+  try {
+    const result = await callGenOffice(
+      conversationId,
+      'render',
+      // scale 1: a readable page at panel width without multi-megabyte images
+      { file: abs, out: tmp, scale: 1 },
+      signal,
+    )
+    if (result.isError) throw new HttpError(422, `This file could not be shown: ${renderProblem(result.text)}`)
+    if (!(await list(tmp)).length) throw new HttpError(502, 'The renderer produced no pages')
+    await rename(tmp, dir).catch(async (err) => {
+      // another render of the same version got there first: its pages are as good
+      if (!(await list(dir)).length) throw err
+    })
+    pages = await list(dir)
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined)
+  }
+  void prune(conversationId, key).catch(() => undefined)
+  return { kind: 'images', key, pages }
 }
 
 export function previewImagePath(conversationId: string, key: string, name: string): string {

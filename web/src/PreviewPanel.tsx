@@ -1,5 +1,5 @@
 import { Download, ExternalLink, RotateCw, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, baseName, type Preview } from './api'
@@ -54,9 +54,14 @@ export function PreviewPanel({
   const [opening, setOpening] = useState(false)
   const name = baseName(target.path)
 
+  /** the file the panel is showing now: a newer version of it replaces the pages when ready, without a blank in between */
+  const shown = useRef<string | null>(null)
   useEffect(() => {
     const controller = new AbortController()
-    setState({ status: 'loading' })
+    const key = `${conversationId}\0${target.path}`
+    const same = shown.current === key
+    shown.current = key
+    setState((s) => (same && s.status === 'ready' ? s : { status: 'loading' }))
     api
       .preview(conversationId, target.path, controller.signal)
       .then((preview) => setState({ status: 'ready', preview }))
