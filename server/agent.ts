@@ -4,9 +4,10 @@ import { syncFiles } from './filesync'
 import { IMAGE_PLACEHOLDER, runLoop } from './loop'
 import { db } from './db'
 import { FORGET, memoryNotes, memoryTools, REMEMBER, runMemoryTool } from './memory'
+import { FORGET_REFERENCE, LIBRARY_TOOLS, libraryNotes, libraryTools, runLibraryTool, SAVE_REFERENCE, USE_REFERENCE } from './library'
 import { getToolset, type Toolset } from './mcp'
 import { findModel } from './models'
-import { diffFiles, saveConversation, scanFiles } from './store'
+import { diffFiles, filesDir, saveConversation, scanFiles } from './store'
 import { loadSkills, skillNotes, skillsFor, USE_SKILL, useSkillTool } from './skills'
 import { DELEGATE, DELEGATE_NOTES, delegateTool, runWorker, REVIEW, REVIEW_NOTES, reviewBrief, reviewTool } from './subagent'
 import type { Conversation, FileRef, LlmMessage, Step, StreamEvent, UiMessage } from './types'
@@ -59,6 +60,10 @@ function stepLabel(name: string, args: Record<string, unknown>): string {
   if (name === REMEMBER)
     return `Saved to memory${typeof args.text === 'string' && args.text ? ` · ${args.text.slice(0, 70)}` : ''}`
   if (name === FORGET) return 'Removed from memory'
+  if (name === SAVE_REFERENCE || name === USE_REFERENCE || name === FORGET_REFERENCE) {
+    const what = typeof args.name === 'string' && args.name ? ` · ${args.name.slice(0, 40)}` : ''
+    return `${name === SAVE_REFERENCE ? 'Saved to library' : name === USE_REFERENCE ? 'From library' : 'Removed from library'}${what}`
+  }
   if (name === REVIEW) {
     const n = Array.isArray(args.files) ? args.files.length : 0
     return `Review${n ? ` · ${n} file${n === 1 ? '' : 's'}` : ''}`
@@ -184,7 +189,15 @@ async function turn(input: TurnInput, toolset: Toolset, modelCallsTools: boolean
       })
     : []
   // saving notes does not depend on which tool groups the person switched on
-  const memTools = conv.userId && modelCallsTools ? memoryTools() : []
+  // the library is pictures, so it comes with the tools that make or use pictures
+  const withLibrary = Boolean(conv.userId) && modelCallsTools && toolset.serverIds.some((id) => id === 'images' || id === 'media')
+  const saved = withLibrary
+    ? await (await db()).listReferences(conv.userId!).catch((err: Error) => {
+        console.error(`[library ${conv.id}] could not be read: ${err.message}`)
+        return []
+      })
+    : []
+  const memTools = conv.userId && modelCallsTools ? [...memoryTools(), ...(withLibrary ? libraryTools() : [])] : []
   // with tools comes the option of handing pieces of work to worker agents
   // and of loading the playbook for the kind of work asked for
   const skills = toolset.tools.length ? skillsFor(await loadSkills(), toolset.serverIds) : []
@@ -203,6 +216,7 @@ async function turn(input: TurnInput, toolset: Toolset, modelCallsTools: boolean
     systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable),
     ...(toolset.tools.length ? [skillNotes(leadSkills, workerSkills), DELEGATE_NOTES, REVIEW_NOTES] : []),
     memoryNotes(memories, memTools.length > 0),
+    libraryNotes(saved, withLibrary),
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -298,6 +312,7 @@ async function turn(input: TurnInput, toolset: Toolset, modelCallsTools: boolean
               }
         }
         if (call.name === REMEMBER || call.name === FORGET) return runMemoryTool(conv.userId, call.name, call.args)
+        if (LIBRARY_TOOLS.includes(call.name)) return runLibraryTool(conv.userId, filesDir(conv.id), call.name, call.args)
         if (call.name !== DELEGATE && call.name !== REVIEW) {
           const outcome = await toolset.call(call.name, call.args, signal)
           return {

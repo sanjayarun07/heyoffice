@@ -60,7 +60,10 @@ export const Sidebar = memo(function Sidebar({
       {open && <div className="scrim" onClick={onClose} aria-hidden="true" />}
       <nav className={`sidebar${open ? ' open' : ''}`} aria-label="Conversations">
         <div className="sidebar-head">
-          <span className="brand">HeyOffice</span>
+          <span className="brand">
+            <span className="brand-mark" aria-hidden="true" />
+            HeyOffice
+          </span>
           <button className="icon-btn only-narrow" aria-label="Close conversations" onClick={onClose}>
             <X size={20} />
           </button>

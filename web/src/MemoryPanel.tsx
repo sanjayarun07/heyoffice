@@ -1,6 +1,6 @@
 import { Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, type Memory } from './api'
+import { api, type Memory, type SavedReference } from './api'
 
 interface Props {
   onClose: () => void
@@ -13,6 +13,7 @@ export function MemoryPanel({ onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [memories, setMemories] = useState<Memory[] | null>(null)
   const [max, setMax] = useState(0)
+  const [saved, setSaved] = useState<SavedReference[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -35,10 +36,34 @@ export function MemoryPanel({ onClose }: Props) {
       .catch((err: Error) => {
         if (!gone) setError(err.message)
       })
+    // the library is a separate list: if it cannot be read, the notes are still shown
+    api
+      .library()
+      .then((r) => {
+        if (!gone) setSaved(r.references)
+      })
+      .catch(() => {
+        if (!gone) setSaved([])
+      })
     return () => {
       gone = true
     }
   }, [])
+
+  async function removeSaved(id: string): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await api.removeReference(id)
+      setSaved((list) => (list ?? []).filter((r) => r.id !== id))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Try again.')
+    } finally {
+      setBusy(false)
+      setConfirming(null)
+    }
+  }
 
   async function remove(id: string | 'all'): Promise<void> {
     if (busy) return
@@ -143,6 +168,44 @@ export function MemoryPanel({ onClose }: Props) {
               </button>
             )}
           </footer>
+        )}
+
+        <h3 className="memory-section">Library</h3>
+        {!saved?.length ? (
+          <p className="memory-empty">
+            {saved === null
+              ? 'Loading…'
+              : 'No saved characters or products yet. In a chat, say "save this as Maya" about a picture, then ask for Maya in any later chat.'}
+          </p>
+        ) : (
+          <ul className="memory-list library-list">
+            {saved.map((r) => (
+              <li key={r.id}>
+                <img className="library-thumb" src={api.referenceImageUrl(r.id)} alt="" loading="lazy" />
+                <span className="memory-text">
+                  {r.name}
+                  <span className="memory-date">
+                    {r.kind[0]?.toUpperCase()}
+                    {r.kind.slice(1)} · {r.description}
+                  </span>
+                </span>
+                {confirming === `ref:${r.id}` ? (
+                  <span className="conv-confirm">
+                    <button className="text-btn danger" disabled={busy} onClick={() => void removeSaved(r.id)}>
+                      Delete
+                    </button>
+                    <button className="text-btn" onClick={() => setConfirming(null)}>
+                      Keep
+                    </button>
+                  </span>
+                ) : (
+                  <button className="icon-btn small" aria-label={`Delete from library: ${r.name}`} onClick={() => setConfirming(`ref:${r.id}`)}>
+                    <Trash2 size={16} />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </dialog>

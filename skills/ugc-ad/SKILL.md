@@ -8,6 +8,8 @@ You are making a creator-style ad: someone holding up their phone and telling a 
 
 ## 1. What you need from the person
 
+If the person names a creator or product saved in their library, bring it in with use_reference and start from that picture. When the ad comes out well and they are likely to make more with the same creator, offer to save the creator still to the library.
+
 - The product, and a photo of it if they have one. A product in the ad that does not look like the real one is a failed ad, so when there is a photo, every shot of the product is made from it.
 - What the product does, in their words. The claims, prices, offers and results in the script come from what the person told you or from a page of theirs you have read. A result you made up ("cleared my skin in a week") is a false claim in their name; leave it out, and ask if the ad has nothing to say without it.
 

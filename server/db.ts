@@ -32,6 +32,15 @@ export interface Memory {
   createdAt: number
 }
 
+/** A character, product, place or look the person saved to use again in other conversations. */
+export interface SavedReference {
+  id: string
+  name: string
+  kind: string
+  description: string
+  createdAt: number
+}
+
 export interface Backend {
   kind: 'files' | 'postgres'
 
@@ -83,6 +92,13 @@ export interface Backend {
   updateMemory(userId: string, id: string, text: string): Promise<boolean>
   removeMemory(userId: string, id: string): Promise<boolean>
   clearMemories(userId: string): Promise<void>
+
+  /** oldest first, without the pictures */
+  listReferences(userId: string): Promise<SavedReference[]>
+  referenceImage(userId: string, id: string): Promise<Buffer | undefined>
+  /** A reference with the same name (whatever its capitals) is replaced. 'full': the person already has `max`. */
+  saveReference(userId: string, ref: SavedReference, image: Buffer, max: number): Promise<'saved' | 'replaced' | 'full'>
+  removeReference(userId: string, id: string): Promise<boolean>
 
   close(): Promise<void>
 }
@@ -148,6 +164,14 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
   const loadMemories = async (): Promise<Record<string, Memory[]>> =>
     (memories ??= await readJson<Record<string, Memory[]>>(memoriesFile, {}))
   const saveMemories = (): Promise<void> => persist(memoriesFile, JSON.stringify(memories ?? {}), dataDir, 0o600)
+  const referencesFile = join(dataDir, 'references.json')
+  const referencesDir = join(dataDir, 'references')
+  let references: Record<string, SavedReference[]> | undefined
+  const loadReferences = async (): Promise<Record<string, SavedReference[]>> =>
+    (references ??= await readJson<Record<string, SavedReference[]>>(referencesFile, {}))
+  const saveReferences = (): Promise<void> => persist(referencesFile, JSON.stringify(references ?? {}), dataDir, 0o600)
+  // ids are made by the server (hex), so they are safe as file names
+  const referenceFile = (id: string): string => join(referencesDir, `${id.replace(/[^a-z0-9]/gi, '')}.jpg`)
 
   let indexLoading: Promise<Map<string, ConversationSummary>> | undefined
   /** One scan, shared by everyone who asks while it runs: a second scan would replace the list and lose a chat made in between. */
@@ -297,6 +321,39 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
       await saveMemories()
     },
 
+    listReferences: async (userId) => [...((await loadReferences())[userId] ?? [])].sort((x, y) => x.createdAt - y.createdAt),
+    referenceImage: async (userId, id) => {
+      if (!(await loadReferences())[userId]?.some((r) => r.id === id)) return undefined
+      return readFile(referenceFile(id)).catch(() => undefined)
+    },
+    saveReference: async (userId, ref, image, max) => {
+      const all = await loadReferences()
+      await mkdir(referencesDir, { recursive: true })
+      await writeFile(referenceFile(ref.id), image, { mode: 0o600 })
+      // the count and the change to the list happen with no wait between them, so two saves at once cannot both pass
+      const mine = (all[userId] ??= [])
+      const at = mine.findIndex((r) => r.name.toLowerCase() === ref.name.toLowerCase())
+      if (at < 0 && mine.length >= max) {
+        await rm(referenceFile(ref.id), { force: true })
+        return 'full'
+      }
+      const old = at >= 0 ? mine[at] : undefined
+      if (old) mine[at] = ref
+      else mine.push(ref)
+      await saveReferences()
+      if (old) await rm(referenceFile(old.id), { force: true })
+      return old ? 'replaced' : 'saved'
+    },
+    removeReference: async (userId, id) => {
+      const mine = (await loadReferences())[userId] ?? []
+      const at = mine.findIndex((r) => r.id === id)
+      if (at < 0) return false
+      mine.splice(at, 1)
+      await saveReferences()
+      await rm(referenceFile(id), { force: true })
+      return true
+    },
+
     close: async () => undefined,
   }
 }
@@ -346,6 +403,16 @@ create table if not exists ho_memories (
   created_at bigint not null
 );
 create index if not exists ho_memories_user on ho_memories(user_id, created_at);
+create table if not exists ho_references (
+  id text primary key,
+  user_id text not null references ho_users(id) on delete cascade,
+  name text not null,
+  kind text not null,
+  description text not null,
+  image bytea not null,
+  created_at bigint not null
+);
+create unique index if not exists ho_references_name on ho_references(user_id, lower(name));
 `
 
 interface UserRow {
@@ -545,6 +612,45 @@ export async function postgresBackend(url: string): Promise<Backend> {
     clearMemories: async (userId) => {
       await q('delete from ho_memories where user_id = $1', [userId])
     },
+
+    listReferences: async (userId) =>
+      (
+        await q<{ id: string; name: string; kind: string; description: string; created_at: string }>(
+          'select id, name, kind, description, created_at from ho_references where user_id = $1 order by created_at, id',
+          [userId],
+        )
+      ).rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, description: r.description, createdAt: Number(r.created_at) })),
+    referenceImage: async (userId, id) =>
+      (await q<{ image: Buffer }>('select image from ho_references where user_id = $1 and id = $2', [userId, id])).rows[0]?.image,
+    // the lock keeps two chats saving at once from both passing the count
+    saveReference: async (userId, ref, image, max) => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        await client.query('select pg_advisory_xact_lock(hashtext($1))', [`ho_references:${userId}`])
+        const gone = await client.query('delete from ho_references where user_id = $1 and lower(name) = lower($2)', [userId, ref.name])
+        if (!gone.rowCount) {
+          const count = await client.query<{ n: string }>('select count(*) as n from ho_references where user_id = $1', [userId])
+          if (Number(count.rows[0]!.n) >= max) {
+            await client.query('rollback')
+            return 'full'
+          }
+        }
+        await client.query(
+          'insert into ho_references (id, user_id, name, kind, description, image, created_at) values ($1, $2, $3, $4, $5, $6, $7)',
+          [ref.id, userId, ref.name, ref.kind, ref.description, image, ref.createdAt],
+        )
+        await client.query('commit')
+        return gone.rowCount ? 'replaced' : 'saved'
+      } catch (err) {
+        await client.query('rollback').catch(() => undefined)
+        throw err
+      } finally {
+        client.release()
+      }
+    },
+    removeReference: async (userId, id) =>
+      (await q('delete from ho_references where user_id = $1 and id = $2', [userId, id])).rowCount === 1,
 
     close: () => pool.end(),
   }

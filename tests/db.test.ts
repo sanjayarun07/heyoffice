@@ -14,7 +14,7 @@ async function reachable(): Promise<boolean> {
   const client = new pg.Client({ connectionString: URL, connectionTimeoutMillis: 2000 })
   try {
     await client.connect()
-    await client.query('drop table if exists ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
+    await client.query('drop table if exists ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     return true
   } catch {
     return false
@@ -97,6 +97,30 @@ function suite(name: string, make: () => Promise<Backend>, enabled: boolean): vo
       await b.clearMemories('user-1')
       expect(await b.listMemories('user-1')).toEqual([])
       expect(await b.listMemories('user-2')).toEqual([note(9)])
+    })
+
+    it('keeps saved references with their pictures, per person, replaced by name', async () => {
+      const ref = (n: number, name = `Ref ${n}`) => ({ id: `ab${n}`, name, kind: 'product', description: `thing ${n}`, createdAt: 3000 + n })
+      const bytes = (n: number) => Buffer.from([0xff, 0xd8, n, 0, 255])
+      expect(await b.listReferences('user-1')).toEqual([])
+      expect(await b.saveReference('user-1', ref(1), bytes(1), 2)).toBe('saved')
+      expect(await b.saveReference('user-1', ref(2), bytes(2), 2)).toBe('saved')
+      expect(await b.saveReference('user-2', ref(9), bytes(9), 2)).toBe('saved')
+      expect(await b.saveReference('user-1', ref(3), bytes(3), 2)).toBe('full')
+      // same name in other capitals: replaced, even when full, and the old picture is gone
+      expect(await b.saveReference('user-1', ref(4, 'REF 1'), bytes(4), 2)).toBe('replaced')
+      expect((await b.listReferences('user-1')).map((r) => r.id)).toEqual(['ab2', 'ab4'])
+      expect(await b.referenceImage('user-1', 'ab1')).toBeUndefined()
+      expect(Buffer.from((await b.referenceImage('user-1', 'ab4'))!)).toEqual(bytes(4))
+      // another person cannot read it
+      expect(await b.referenceImage('user-2', 'ab4')).toBeUndefined()
+      // two chats saving at once cannot pass the limit together
+      await b.removeReference('user-1', 'ab2')
+      const many = await Promise.all([5, 6, 7].map((n) => b.saveReference('user-1', ref(n), bytes(n), 2)))
+      expect(many.filter((r) => r === 'saved')).toHaveLength(1)
+      expect(await b.removeReference('user-1', 'ab4')).toBe(true)
+      expect(await b.removeReference('user-1', 'ab4')).toBe(false)
+      expect(await b.listReferences('user-2')).toEqual([ref(9)])
     })
 
     it('refuses two sign-ups for one email arriving together', async () => {
@@ -250,7 +274,7 @@ describe.skipIf(!havePostgres)('postgres only', () => {
   it('creates its tables when two processes start together', async () => {
     const c = new pg.Client({ connectionString: URL })
     await c.connect()
-    await c.query('drop table if exists ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
+    await c.query('drop table if exists ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     await c.end()
     const started = await Promise.all([postgresBackend(URL), postgresBackend(URL), postgresBackend(URL)])
     expect(await started[0]!.userCount()).toBe(0)

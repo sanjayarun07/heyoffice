@@ -127,6 +127,19 @@ export async function fitToFrame(bytes: Buffer, size: string, signal?: AbortSign
   }
 }
 
+/** The last frame of a clip, as JPEG: the picture the next clip starts on to carry straight on from this one. */
+export async function lastFrame(file: string, signal?: AbortSignal): Promise<Buffer> {
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-last-'))
+  try {
+    const out = join(dir, 'last.jpg')
+    // each frame of the final half second is written over the same file, so the one left is the last
+    await run(FFMPEG, ['-v', 'error', '-y', '-sseof', '-0.5', '-i', file, '-an', '-update', '1', '-q:v', '2', out], 60_000, signal)
+    return await readFile(out)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
 /** A copy of a picture small enough to show a model, as JPEG. */
 export async function smallCopy(file: string, longest = 1280): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'heyoffice-small-'))
@@ -255,7 +268,28 @@ export interface VideoRequest {
   size: string
   /** the first frame, for image-to-video; for the finishing model, the clip to finish */
   startImage?: { bytes: Buffer; mimeType: string; ext: string }
+  /** the frame the clip ends on; sent together with the first frame */
+  endImage?: { bytes: Buffer; mimeType: string }
+  /** pictures of what must appear in the clip (a product, a character), without fixing any frame */
+  references?: Array<{ bytes: Buffer; mimeType: string }>
   signal?: AbortSignal
+}
+
+type Picture = { bytes: Buffer; mimeType: string }
+
+/** The first and last frame of a clip in the form the gateway passes on to the video model. */
+export function frameImages(first: Picture | undefined, last: Picture): Array<Record<string, unknown>> {
+  const entry = (p: Picture, frame: string) => ({
+    type: 'image_url',
+    image_url: { url: `data:${p.mimeType};base64,${p.bytes.toString('base64')}` },
+    frame_type: frame,
+  })
+  return [...(first ? [entry(first, 'first_frame')] : []), entry(last, 'last_frame')]
+}
+
+/** Reference pictures in the form the gateway passes on to the video model. */
+export function referenceImages(pictures: Picture[]): Array<Record<string, unknown>> {
+  return pictures.map((p) => ({ type: 'image_url', image_url: { url: `data:${p.mimeType};base64,${p.bytes.toString('base64')}` } }))
 }
 
 /** Starts a video job, waits for it, and returns the finished file's bytes. */
@@ -264,7 +298,34 @@ export async function generateVideo(req: VideoRequest): Promise<Buffer> {
   const auth = { Authorization: `Bearer ${req.key}` }
   try {
     let created: Response
-    if (req.startImage) {
+    if (req.references?.length) {
+      created = await fetch(`${req.gateway}/videos`, {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: req.model,
+          prompt: req.prompt,
+          seconds: String(req.seconds),
+          size: req.size,
+          input_references: referenceImages(req.references),
+        }),
+        signal,
+      })
+    } else if (req.endImage) {
+      // the multipart form carries one picture; two frames travel as data in the JSON form
+      created = await fetch(`${req.gateway}/videos`, {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: req.model,
+          prompt: req.prompt,
+          seconds: String(req.seconds),
+          size: req.size,
+          frame_images: frameImages(req.startImage, req.endImage),
+        }),
+        signal,
+      })
+    } else if (req.startImage) {
       const form = new FormData()
       form.set('model', req.model)
       form.set('prompt', req.prompt)

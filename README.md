@@ -206,6 +206,21 @@ model for a shot the standard one cannot get right. `estimate_cost` prices all o
 with `HEYOFFICE_PREMIUM_VIDEO_MODEL` (default `seedance-2.5`) and `HEYOFFICE_FINISH_VIDEO_MODEL` (default
 `video-upscaler`). The presenter model has one size, so it has no draft.
 
+## References that hold shots together
+
+- `generate_video` takes `continue_from` (a clip): the new clip starts on that clip's last frame, so two clips
+  join as one take.
+- `generate_video` takes `end_image` with a first frame: the clip moves from one picture to the other. It is
+  sent to the gateway as `frame_images` and works on the standard and premium models; the presenter model
+  refuses it.
+- `generate_video` takes `reference_images` (up to three pictures): the product or character in them appears
+  in the clip, with the scene taken from the prompt. Sent as `input_references`; standard model only.
+- **Library.** `save_reference`, `use_reference` and `forget_reference` keep a named character, product, place
+  or look per account (up to 30, each a picture of at most 1536 px with a description) and copy it into any
+  later chat as `images/library-<name>.jpg`. The agent is told what is saved; the person sees and removes entries under
+  Memory. Pictures are kept in the `ho_references` table, or in `references/` in the data folder without
+  Postgres.
+
 ## Tools
 
 The **Tools** page (`#/tools`) holds one-step jobs for a picture the person already has: product shot,

@@ -254,21 +254,11 @@ export const EmptyState = memo(function EmptyState({
     el.scrollBy({ left: direction * el.clientWidth * 0.85, behavior: calm ? 'auto' : 'smooth' })
   }
 
-  if (!ready)
-    return (
-      <div className="empty">
-        <div className="empty-inner">
-          <h2 className="empty-title">What should we make?</h2>
-        </div>
-      </div>
-    )
+  // nothing until the app knows which tools exist: suggestions shown before that would be the wrong ones
+  if (!ready) return null
 
   return (
-    <div className="empty">
-      <div className="empty-inner">
-        <h2 className="empty-title">What should we make?</h2>
-        <p className="empty-sub">{current.sub}</p>
-
+    <div className="home-suggest">
         <div className="suggest-bar">
           {available.length > 1 && (
             <div className="suggest-tabs" role="group" aria-label="Kind of suggestion">
@@ -304,7 +294,17 @@ export const EmptyState = memo(function EmptyState({
             </li>
           ))}
         </ul>
-      </div>
+        <p className="suggest-sub">{current.sub}</p>
+    </div>
+  )
+})
+
+/** The greeting above the message box on a new chat. */
+export const Hero = memo(function Hero() {
+  return (
+    <div className="hero">
+      <h2 className="hero-title">What should we make?</h2>
+      <p className="hero-sub">Documents, decks, sheets, images and video, made in one chat.</p>
     </div>
   )
 })

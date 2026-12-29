@@ -34,6 +34,7 @@ import { defaultModel, findModel, getModels } from './models'
 import { getPreview, previewImagePath } from './preview'
 import { db } from './db'
 import { MAX_MEMORIES } from './memory'
+import { MAX_REFERENCES } from './library'
 import { removeRemoteFiles, syncFiles } from './filesync'
 import { handOver, isRunning, runningCount, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
@@ -308,6 +309,25 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (parts.length === 3 && method === 'DELETE') {
       // already gone counts as done: the person may have two tabs open
       await store.removeMemory(user.id, parts[2]!)
+      return send(res, 200, { ok: true })
+    }
+    throw new HttpError(405, 'Method not allowed')
+  }
+
+  if (parts[1] === 'library') {
+    const store = await db()
+    if (parts.length === 2 && method === 'GET')
+      return send(res, 200, { references: await store.listReferences(user.id), max: MAX_REFERENCES })
+    if (parts.length === 4 && parts[3] === 'image' && method === 'GET') {
+      const image = await store.referenceImage(user.id, parts[2]!)
+      if (!image) throw new HttpError(404, 'Not found')
+      // a saved picture never changes under its id: replacing one makes a new id
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': image.length, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' })
+      res.end(image)
+      return
+    }
+    if (parts.length === 3 && method === 'DELETE') {
+      await store.removeReference(user.id, parts[2]!)
       return send(res, 200, { ok: true })
     }
     throw new HttpError(405, 'Method not allowed')

@@ -13,7 +13,7 @@ import {
   type UiMessage,
 } from './api'
 import { Composer } from './Composer'
-import { EmptyState } from './EmptyState'
+import { EmptyState, Hero } from './EmptyState'
 import { MessageList } from './Messages'
 import { PreviewPanel } from './PreviewPanel'
 import { latestMtime, refreshDelay } from './previewFollow'
@@ -538,6 +538,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const title = shown === 'studio' ? 'Media studio' : shown === 'tools' ? 'Tools' : (conversations.find((c) => c.id === activeId)?.title ?? 'New chat')
   const modelHasTools = config?.models.find((m) => m.id === model)?.tools ?? true
   const empty = !activeId || (!loading && messages.length === 0)
+  /** a new chat: greeting, message box and suggestions together in the middle of the page */
+  const home = shown === null && empty
 
   return (
     <div className={`app${preview ? ' has-preview' : ''}`}>
@@ -552,7 +554,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         user={user}
         onSignOut={onSignOut}
       />
-      <main className="chat">
+      <main className={`chat${home ? ' home' : shown ? ' page' : ''}`}>
         <header className="topbar">
           <button
             className="icon-btn only-narrow"
@@ -581,7 +583,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         ) : shown === 'tools' ? (
           <Tools servers={serverIds} onRun={runTool} />
         ) : empty ? (
-          <EmptyState ready={config !== null} tools={modelHasTools ? tools : NO_TOOLS} onPick={pick} />
+          <Hero />
         ) : (
           <MessageList
             conversationId={activeId!}
@@ -617,6 +619,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             draft={draft}
           />
         )}
+        {/* under the message box, which stays the same element when the first message is sent */}
+        {home && <EmptyState ready={config !== null} tools={modelHasTools ? tools : NO_TOOLS} onPick={pick} />}
       </main>
       {preview && activeId && (
         <PreviewPanel

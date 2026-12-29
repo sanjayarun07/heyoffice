@@ -14,6 +14,15 @@ export interface Memory {
   createdAt: number
 }
 
+/** A character, product, place or look saved to use again in other chats. */
+export interface SavedReference {
+  id: string
+  name: string
+  kind: string
+  description: string
+  createdAt: number
+}
+
 export interface AppConfig {
   models: Array<{ id: string; label: string; tools: boolean }>
   defaultModel: string
@@ -104,6 +113,9 @@ export const api = {
   memories: () => request<{ memories: Memory[]; max: number }>('/memory'),
   removeMemory: (id: string) => request<{ ok: true }>(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   clearMemories: () => request<{ ok: true }>('/memory', { method: 'DELETE' }),
+  library: () => request<{ references: SavedReference[]; max: number }>('/library'),
+  removeReference: (id: string) => request<{ ok: true }>(`/library/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  referenceImageUrl: (id: string) => `/api/library/${encodeURIComponent(id)}/image`,
   send: (id: string, body: { text: string; attachments: string[]; tagged: string[]; model: string; tools: string[] }) =>
     request<{ userMessage: UiMessage; assistant: UiMessage; title: string }>(
       `/conversations/${id}/messages`,

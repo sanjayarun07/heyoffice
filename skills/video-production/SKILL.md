@@ -46,6 +46,12 @@ Then finish the drafts you are keeping, all in one step, with finish_video: each
 
 When you call estimate_cost for the brief, describe the plan this way: each clip as a draft, the extra take where you plan one, and finish_seconds as the total length of the shots.
 
+Two more ways to hold shots together, for when a cut is not what the video needs. To make one continuous move longer than a single clip, make the next clip with continue_from set to the previous one, so it starts on that clip's last frame. To make a planned change land exactly (a product turning to its label, an empty room becoming furnished, one scene becoming the next), make both stills first and give the clip the first as start_image and the second as end_image.
+
+When only the subject of a shot matters and not its exact framing, skip the still: give the clip the product or character picture as reference_images and describe the scene in the prompt.
+
+When the person has a saved character or product in their library, bring it in with use_reference and make the reference stills from that picture rather than from a description.
+
 A video of five or more shots, or one where each shot needs its own reference work, splits well into scenes handed to workers with the video-scene skill: give each the look paragraph, the reference stills, its shots and the exact file names.
 
 When some clips of a batch fail, keep the ones that succeeded and remake only the failures. A refusal comes back unchanged for an unchanged request, so change the still or the prompt first: for a "real person" refusal, edit the still; for a sound or copyright refusal, describe the ambient sound you want or ask for none.

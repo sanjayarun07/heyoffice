@@ -16,6 +16,7 @@ import {
   AUDIO_DIR,
   DRAFT_SHAPES,
   FINISHED_SHAPES,
+  lastFrame,
   MAX_CAPTIONS,
   MAX_CLIPS,
   VIDEO_DIR,
@@ -31,6 +32,7 @@ import {
   probe,
   readRecords,
   shapeOf,
+  smallCopy,
   record,
   transcribe,
   type VideoShape,
@@ -46,6 +48,7 @@ const PREMIUM_MODEL = process.env.HEYOFFICE_PREMIUM_VIDEO_MODEL || 'seedance-2.5
 // turns a chosen clip into its 1080p final without making it again
 const FINISH_MODEL = process.env.HEYOFFICE_FINISH_VIDEO_MODEL || 'video-upscaler'
 const MAX_TAKES = 3
+const MAX_REFERENCES = 3
 // a clip is sent to the finishing model in one request
 const MAX_FINISH_BYTES = 40 * 1024 * 1024
 const SPEECH_MODEL = process.env.HEYOFFICE_SPEECH_MODEL || 'kokoro-82m'
@@ -66,6 +69,7 @@ const INSTRUCTIONS = [
   'Write the narration for the picture\'s length: spoken English runs about 2.5 words a second. assemble_video cuts sound that runs past the last clip, and its result tells you the lengths, so a mismatch is yours to fix by trimming the script or adding a shot.',
   'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; listen returns the words spoken.',
   'Video is the costly part of this work: a clip is charged by the second and a finished video is usually several clips plus remakes. So when a request will take more than two clips, show the person the plan with the figure from estimate_cost and wait for their go-ahead before making stills or clips. Skip the wait when they have already said to go ahead without checking, and for a single short clip, where asking costs more of their time than the clip does.',
+  'Four ways to hold shots together. start_image fixes how a clip begins. reference_images puts a given product or character into a scene that does not exist yet as a still: the model takes the look from the pictures and the scene from the prompt, which saves making a still first when only the subject matters and not the exact framing. continue_from starts a clip on the last frame of an earlier one, which makes one continuous take longer than a single clip allows, or carries a subject from one shot into the next without a jump; continue from the clip you will actually use (a draft\'s last frame is small, so when the join matters continue from the finished clip). end_image fixes where a clip ends: with a first and a last frame the model fills in the movement between them, which is the way to make a planned change (a product turning to show its label, a room going from empty to furnished, one scene becoming another) land exactly. A clip made to end on the next shot\'s start image cuts into it cleanly.',
   'The cheap way to a good clip is draft, then finish. quality "draft" makes the clip at 480p for about half the price, which is enough to see whether the shot worked: subject, motion, text. Remake a failed shot as another draft. Then finish_video turns each draft you keep into its 1080p final, the same take made sharper, for a small fraction of the clip\'s price. A drafted and finished clip costs less than one made at standard size and is sharper, so draft first whenever the shot uses the standard or premium model. It takes a minute or two longer. takes makes several versions of one shot at once, each charged: worth it for the shot the video depends on, or when the person wants to choose.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
 ].join('\n')
@@ -80,6 +84,9 @@ const TOOLS = [
       properties: {
         prompt: { type: 'string', description: 'What happens in the clip: subject, action, camera movement, setting, style and lighting' },
         start_image: { type: 'string', description: 'Path of an image in this chat to use as the first frame. The clip takes its look from it, and its shape too unless shape is given, in which case the image is cropped from its centre to that shape.' },
+        continue_from: { type: 'string', description: 'Path of a clip in this chat to carry on from: this clip starts on that clip\'s last frame, so the two join without a jump. Use it instead of start_image. The new clip takes the earlier clip\'s shape.' },
+        end_image: { type: 'string', description: 'Path of an image in this chat the clip must end on. The model moves from the first frame (start_image or continue_from, one of which is required with it) to this picture. Standard and premium models.' },
+        reference_images: { type: 'array', items: { type: 'string' }, maxItems: MAX_REFERENCES, description: `Paths of up to ${MAX_REFERENCES} pictures of what must appear in the clip: a product, a character, an object. The model keeps their look (shape, colours, the text on a label) while the prompt decides the scene and the action; refer to them in the prompt as "the product from the reference image". Unlike start_image, no frame is fixed. Standard model only, and not together with start_image, continue_from or end_image.` },
         seconds: { type: 'integer', minimum: MIN_SECONDS, maximum: MAX_SECONDS, description: `Length of the clip (default 5)` },
         shape: { type: 'string', enum: Object.keys(VIDEO_SHAPES), description: 'landscape (16:9, default), portrait (9:16) or square. Give the same shape on every shot of a video, including shots with a start image.' },
         model: { type: 'string', enum: CLIP_MODELS, description: 'standard (default) for scenes and products. premium for a shot standard cannot get right: stronger, and about twice the price. presenter for a person on camera, speaking or not: needed whenever the start image shows a realistic person.' },
@@ -290,14 +297,48 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const key = gatewayKey()
       if (!key) return fail('Video is not available: the gateway key is not set on the server.')
       const seconds = Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Math.round(Number(args.seconds) || 5)))
-      const shape: VideoShape = str(args.shape) in VIDEO_SHAPES ? (str(args.shape) as VideoShape) : 'landscape'
+      const model = str(args.model) === 'presenter' ? 'presenter' : str(args.model) === 'premium' ? 'premium' : 'standard'
       const startPath = str(args.start_image)
-      let startImage: { bytes: Buffer; mimeType: string; ext: string } | undefined = startPath ? await loadImage(ROOT, startPath) : undefined
+      const fromPath = str(args.continue_from)
+      const endPath = str(args.end_image)
+      if (startPath && fromPath) return fail('Give start_image or continue_from, not both: each one sets the first frame.')
+      if (endPath && !startPath && !fromPath) return fail('end_image needs the first frame as well: give start_image or continue_from with it.')
+      if (endPath && model === 'presenter') return fail('The presenter model does not take an end frame. Use model "standard" or "premium" for this shot.')
+      const refPaths = (Array.isArray(args.reference_images) ? args.reference_images : []).map(str).filter(Boolean)
+      if (refPaths.length > MAX_REFERENCES) return fail(`reference_images takes up to ${MAX_REFERENCES} pictures.`)
+      if (refPaths.length && (startPath || fromPath || endPath))
+        return fail('reference_images cannot be combined with start_image, continue_from or end_image: a clip either starts or ends on a given frame, or is made around reference pictures.')
+      if (refPaths.length && model !== 'standard') return fail(`reference_images works with the standard model; it has not been tried on ${model}.`)
+      // small copies: the pictures travel inside the request
+      const references: Array<{ bytes: Buffer; mimeType: string }> = []
+      for (const path of refPaths) {
+        await loadImage(ROOT, path)
+        references.push({ bytes: await smallCopy(await resolveInside(ROOT, path), 1280), mimeType: 'image/jpeg' })
+      }
+      const asked = str(args.shape) in VIDEO_SHAPES
+      let shape: VideoShape = asked ? (str(args.shape) as VideoShape) : 'landscape'
+      let startImage: { bytes: Buffer; mimeType: string; ext: string } | undefined
+      if (fromPath) {
+        const abs = await resolveInside(ROOT, fromPath)
+        const info = await probe(abs)
+        if (!info.hasVideo || !info.width || !info.height) return fail(`${fromPath} is not a video clip`)
+        if (!asked) shape = shapeOf(info.width, info.height)
+        startImage = { bytes: await lastFrame(abs, extra.signal), mimeType: 'image/jpeg', ext: 'jpg' }
+      } else if (startPath) {
+        startImage = await loadImage(ROOT, startPath)
+        if (!asked && endPath) {
+          // both frames are cut to one shape, so it is read from the first when none was asked for
+          const info = await probe(await resolveInside(ROOT, startPath)).catch(() => undefined)
+          if (info?.width && info.height) shape = shapeOf(info.width, info.height)
+        }
+      }
       // A clip takes its shape from its start image. When a shape is asked for, the image is cropped to it
       // first: a square product photo would otherwise give a square clip inside a tall video.
-      if (startImage && str(args.shape) in VIDEO_SHAPES)
+      if (startImage && (asked || endPath))
         startImage = { bytes: await fitToFrame(startImage.bytes, VIDEO_SHAPES[shape], extra.signal), mimeType: 'image/jpeg', ext: 'jpg' }
-      const model = str(args.model) === 'presenter' ? 'presenter' : str(args.model) === 'premium' ? 'premium' : 'standard'
+      const endImage = endPath
+        ? { bytes: await fitToFrame((await loadImage(ROOT, endPath)).bytes, VIDEO_SHAPES[shape], extra.signal), mimeType: 'image/jpeg' }
+        : undefined
       // the presenter model has one size, so a draft of it would be a full-price clip under another name
       const draft = str(args.quality) === 'draft' && model !== 'presenter'
       const takes = Math.min(MAX_TAKES, Math.max(1, Math.round(Number(args.takes) || 1)))
@@ -309,14 +350,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         seconds,
         size: (draft ? DRAFT_SHAPES : VIDEO_SHAPES)[shape],
         startImage,
+        endImage,
+        references: references.length ? references : undefined,
         signal: extra.signal,
       }
+      const sources = [startPath || fromPath, endPath, ...refPaths].filter(Boolean)
       const stem = stemFrom(args.file_name, prompt)
       const save = async (bytes: Buffer, name: string) => {
         const target = await claim(ROOT, VIDEO_DIR, name, 'mp4')
         await fill(target, (tmp) => writeFile(tmp, bytes))
         const info = await probe(target.abs)
-        await record(ROOT, { path: target.rel, how: 'video', prompt, sources: startPath ? [startPath] : undefined, seconds: info.seconds, at: Date.now() })
+        await record(ROOT, { path: target.rel, how: 'video', prompt, sources: sources.length ? sources : undefined, seconds: info.seconds, at: Date.now() })
         const note = `Saved as ${target.rel}: ${clock(info.seconds)}, ${info.width}x${info.height}${draft ? ' (draft)' : ''}, ${info.hasAudio ? 'with sound' : 'silent'}`
         return withFrames(note, target.abs, info)
       }
