@@ -166,34 +166,113 @@ function StepIcon({ status }: { status: Step['status'] }) {
   return <Check size={14} className="step-ok" />
 }
 
+/** When this page first saw each running step, to show how long it has been going. A reload starts the count again. */
+const firstSeen = new Map<string, number>()
+function startOf(id: string): number {
+  let at = firstSeen.get(id)
+  if (!at) {
+    // old entries are dropped so a long session does not keep every step id it ever showed
+    if (firstSeen.size > 500) firstSeen.clear()
+    at = Date.now()
+    firstSeen.set(id, at)
+  }
+  return at
+}
+
+/** The time now, refreshed every second while `active`; nothing ticks when no work is running. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [active])
+  return now
+}
+
+function elapsed(from: number, now: number): string {
+  const secs = Math.max(0, Math.round((now - from) / 1000))
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+}
+
+/** What to expect from the slow kinds of step, from timings measured on real turns. */
+const SLOW_STEPS: Array<[RegExp, string]> = [
+  [/generate_video$/, 'A video clip usually takes one to two minutes.'],
+  [/(assemble_video|add_captions)$/, 'Joining and captioning a video takes up to a minute.'],
+  [/(generate_image|edit_image)$/, 'An image usually takes about 20 seconds.'],
+  [/^delegate$/, 'A worker agent is doing this piece on its own. It can take a few minutes.'],
+  [/^review$/, 'A reviewer is checking the finished work. This usually takes under a minute.'],
+]
+
+/** how many of the latest steps show while a turn runs, before the person opens the full list */
+const LIVE_STEPS = 5
+
 const Steps = memo(function Steps({ steps, live }: { steps: Step[]; live: boolean }) {
-  const [open, setOpen] = useState(false)
-  const current = steps[steps.length - 1]!
-  const working = live && current.status === 'running'
+  // null until the person clicks: a running turn shows its latest steps, a finished one is folded away
+  const [chosen, setChosen] = useState<boolean | null>(null)
+  const running = steps.filter((s) => s.status === 'running')
   const failed = steps.filter((s) => s.status === 'error').length
-  const summary = working
-    ? current.label
-    : `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}${failed ? ` · ${failed} failed` : ''}`
+  const done = steps.length - running.length
+  const expanded = chosen ?? false
+  const now = useNow(live)
+  const hint = live && running.length ? SLOW_STEPS.find(([kind]) => kind.test(running[0]!.name))?.[1] : undefined
+  const shown = expanded ? steps : live && chosen === null ? steps.slice(-LIVE_STEPS) : []
+  const hidden = steps.length - shown.length
+
+  let summary: string
+  if (!live) summary = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}${failed ? ` · ${failed} failed` : ''}`
+  else if (running.length) summary = `${running[0]!.label}${running.length > 1 ? ` (+${running.length - 1} more)` : ''}`
+  else summary = 'Working out the next step…'
+
   return (
     <div className="steps">
-      <button className="steps-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button className="steps-toggle" aria-expanded={shown.length > 0} onClick={() => setChosen(shown.length === 0)}>
         {live ? <span className="spinner" aria-hidden="true" /> : null}
-        <span className="steps-summary">{summary}</span>
-        <ChevronRight size={14} className={`chevron${open ? ' open' : ''}`} />
+        {/* the line a screen reader hears as the work moves on; the list below is the detail */}
+        <span className="steps-summary" role={live ? 'status' : undefined}>
+          {summary}
+        </span>
+        {live && done > 0 ? <span className="steps-count">{done} done</span> : null}
+        <ChevronRight size={14} className={`chevron${shown.length ? ' open' : ''}`} />
       </button>
-      {open && (
+      {shown.length > 0 && (
         <ol className="steps-list">
-          {steps.map((s) => (
-            <li key={s.id}>
+          {hidden > 0 && (
+            <li className="steps-earlier">
+              <button className="text-btn" onClick={() => setChosen(true)}>
+                {hidden} earlier {hidden === 1 ? 'step' : 'steps'}
+              </button>
+            </li>
+          )}
+          {shown.map((s) => (
+            <li key={s.id} className={s.status === 'running' ? 'now' : undefined}>
               <StepIcon status={s.status} />
-              <span>{s.label}</span>
+              <span className="step-label">{s.label}</span>
+              {live && s.status === 'running' ? <span className="step-time">{elapsed(startOf(s.id), now)}</span> : null}
             </li>
           ))}
         </ol>
       )}
+      {live && (
+        <p className="steps-hint">
+          {hint ? `${hint} ` : ''}The work carries on if you close this page.
+        </p>
+      )}
     </div>
   )
 })
+
+/** The wait before the first step or word, with how long it has been, so a slow start does not look stuck. */
+function Thinking({ id }: { id: string }) {
+  const now = useNow(true)
+  const from = startOf(id)
+  return (
+    <>
+      Thinking… <span className="step-time">{elapsed(from, now)}</span>
+    </>
+  )
+}
 
 const Message = memo(function Message({
   conversationId,
@@ -256,7 +335,7 @@ const Message = memo(function Message({
       {waiting && (
         <div className="thinking" role="status">
           <span className="spinner" aria-hidden="true" />
-          Thinking…
+          <Thinking id={message.id} />
         </div>
       )}
       {message.text && <Markdown text={message.text} />}

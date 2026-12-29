@@ -547,7 +547,7 @@ th {
   gap: var(--s2);
   min-width: 0;
 }
-.steps-list li span:last-child {
+.steps-list li .step-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -555,6 +555,40 @@ th {
 }
 .steps-list svg {
   flex: none;
+}
+.steps-count {
+  flex: none;
+  padding: 0 var(--s2);
+  border-radius: var(--r-round);
+  background: var(--surface-2);
+  font-size: var(--t-caption);
+  font-variant-numeric: tabular-nums;
+}
+.step-time {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--s2);
+  color: var(--text-2);
+  font-size: var(--t-caption);
+  font-variant-numeric: tabular-nums;
+}
+.thinking .step-time {
+  margin-left: 0;
+  padding-left: 0;
+}
+.steps-hint {
+  margin-top: var(--s2);
+  font-size: var(--t-caption);
+  color: var(--text-2);
+}
+.steps-list li.now {
+  color: var(--text);
+}
+.steps-list .spinner {
+  flex: none;
+}
+.steps-earlier .text-btn {
+  margin-left: calc(var(--s2) * -1);
 }
 .step-ok {
   color: var(--ok);
