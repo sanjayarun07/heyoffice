@@ -45,6 +45,11 @@ export function isRunning(conversationId: string): boolean {
   return runs.has(conversationId)
 }
 
+/** How many turns this process is running now. A deploy reads it from /readyz and waits for 0 before it restarts the app. */
+export function runningCount(): number {
+  return runs.size
+}
+
 /** Takes the conversation for this process, or throws 409 if a turn is already running in it anywhere. */
 async function claim(id: string): Promise<Run> {
   if (runs.has(id)) throw new HttpError(409, STILL_WORKING)

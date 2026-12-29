@@ -34,7 +34,7 @@ import { getPreview, previewImagePath } from './preview'
 import { db } from './db'
 import { MAX_MEMORIES } from './memory'
 import { removeRemoteFiles, syncFiles } from './filesync'
-import { handOver, isRunning, startRecovery, startRun, stopRun, subscribe } from './runs'
+import { handOver, isRunning, runningCount, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
   HttpError,
   createConversation,
@@ -563,7 +563,8 @@ const server = createServer((req, res) => {
         if (shuttingDown) return send(res, 503, { ok: false, reason: 'shutting down' })
         try {
           await backend.userCount()
-          return send(res, 200, { ok: true, state: backend.kind })
+          // `running`: turns in progress here; the deploy script waits for 0 so that it does not cut a turn off
+          return send(res, 200, { ok: true, state: backend.kind, running: runningCount() })
         } catch {
           return send(res, 503, { ok: false, reason: 'database unreachable' })
         }
