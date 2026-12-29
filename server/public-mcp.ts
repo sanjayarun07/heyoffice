@@ -22,6 +22,11 @@ const MAX_INLINE_TEXT = 100_000
 const MAX_INLINE_IMAGE = 3 * 1024 * 1024
 const MAX_UPLOAD = 8 * 1024 * 1024
 const MAX_IMAGES = 4
+const MAX_FULL_TOOLS = 8
+const firstSentence = (text: string): string => {
+  const cut = /^[\s\S]{20,}?[.!?](?=\s|$)/.exec(text.trim())?.[0] ?? text.trim()
+  return cut.length > 240 ? `${cut.slice(0, 237)}…` : cut
+}
 
 export const PUBLIC_TOOLS = [
   {
@@ -80,8 +85,12 @@ export const PUBLIC_TOOLS = [
   },
   {
     name: 'list_tools',
-    description: 'The tools that can be called directly in a chat with call_tool, with their inputs: image generation and editing, video clips, voice, music, motion graphics, captions, assembly, Office documents, web search and page reading.',
-    inputSchema: { type: 'object', properties: { conversation_id: CONV }, required: ['conversation_id'] },
+    description: 'The tools that can be called directly in a chat with call_tool: image generation and editing, video clips, voice, music, motion graphics, captions, assembly, Office documents, web search and page reading. Without names it lists every tool with a one-line description; with names it gives those tools in full, with their input schemas. Read a tool in full before calling it.',
+    inputSchema: {
+      type: 'object',
+      properties: { conversation_id: CONV, names: { type: 'array', items: { type: 'string' }, description: 'Tools to describe in full, up to 8. Leave out for the short list of all tools.' } },
+      required: ['conversation_id'],
+    },
     annotations: { readOnlyHint: true },
   },
   {
@@ -242,7 +251,21 @@ export async function runPublicTool(api: Api, publicUrl: string, name: string, a
   }
   if (name === 'list_tools') {
     const r = await api('GET', `/api/conversations/${enc(id)}/tools`)
-    return check(r) ?? say(r.json)
+    const bad = check(r)
+    if (bad) return bad
+    const all = r.json.tools as Array<{ name: string; description: string; parameters: unknown }>
+    const wanted = Array.isArray(args.names) ? args.names.map(str).filter(Boolean).slice(0, MAX_FULL_TOOLS) : []
+    if (wanted.length) {
+      const found = all.filter((t) => wanted.includes(t.name))
+      const missing = wanted.filter((n) => !found.some((t) => t.name === n))
+      return say({ tools: found, ...(missing.length ? { not_found: missing } : {}) })
+    }
+    // every schema at once is some 70,000 characters, more than a client will take in one answer
+    return say({
+      tools: all.map((t) => ({ name: t.name, description: firstSentence(t.description) })),
+      unavailable: r.json.unavailable,
+      note: 'Call list_tools again with names to get a tool\'s full description and input schema before calling it.',
+    })
   }
   if (name === 'call_tool') {
     const tool = str(args.name)

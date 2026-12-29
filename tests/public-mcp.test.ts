@@ -102,6 +102,20 @@ describe('the MCP endpoint\'s tools', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('lists tools briefly, and in full only the ones asked for', async () => {
+    const long = 'Makes a picture from a description. ' + 'More detail. '.repeat(400)
+    const { api } = fakeApi({
+      'GET /api/conversations/c1/tools': { status: 200, json: { unavailable: [], tools: [{ name: 'generate_image', description: long, parameters: { type: 'object', properties: { prompt: {} } } }, { name: 'trim_video', description: 'Cut a clip.', parameters: { type: 'object' } }] } },
+    })
+    const brief = text(await runPublicTool(api, PUBLIC, 'list_tools', { conversation_id: 'c1' }))
+    expect(brief.length).toBeLessThan(600)
+    expect(JSON.parse(brief).tools).toEqual([{ name: 'generate_image', description: 'Makes a picture from a description.' }, { name: 'trim_video', description: 'Cut a clip.' }])
+    const full = JSON.parse(text(await runPublicTool(api, PUBLIC, 'list_tools', { conversation_id: 'c1', names: ['generate_image', 'nope'] })))
+    expect(full.tools).toHaveLength(1)
+    expect(full.tools[0].parameters.properties).toHaveProperty('prompt')
+    expect(full.not_found).toEqual(['nope'])
+  })
+
   it('hands a finished tool call back with its pictures, and a running one as a job', async () => {
     const { api } = fakeApi({
       'POST /api/conversations/c1/tools/call': (body) =>

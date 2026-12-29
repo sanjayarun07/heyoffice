@@ -35,7 +35,7 @@ claude mcp add --transport http heyoffice https://YOUR-HOST/mcp --header "Author
 | `list_models` | Models and tool groups a chat can use. |
 | `list_files`, `get_file`, `upload_file` | Files of a chat. Text and pictures come back inline; other files as an address to fetch with the key. Uploads up to 8 MB. |
 | `get_workspace` | Every picture, clip and sound with how it was made and from what. |
-| `list_tools`, `call_tool`, `get_tool_result` | Call one tool directly, without the assistant (below). |
+| `list_tools`, `call_tool`, `get_tool_result` | Call one tool directly, without the assistant (below). `list_tools` gives one line per tool, and the full input schema for the `names` asked for. |
 | `list_memory`, `remove_memory`, `list_library` | What is remembered across chats, and saved reference pictures. |
 
 Long work never blocks a call: an answer that says it is still running names the tool to call next.
