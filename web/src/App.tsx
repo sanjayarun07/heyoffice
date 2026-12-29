@@ -1,4 +1,4 @@
-import { LayoutGrid, Menu, SquarePen } from 'lucide-react'
+import { LayoutGrid, Menu, PanelLeftOpen, SquarePen } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   baseName,
@@ -100,6 +100,24 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     wasRunning.current = running
   }, [running, dropPreviewRefresh])
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  /** on a wide screen the left menu can be put away; remembered on this device */
+  const [menuHidden, setMenuHidden] = useState(() => {
+    try {
+      return localStorage.getItem('heyoffice.menuHidden') === '1'
+    } catch {
+      // storage switched off in this browser: the menu simply starts open
+      return false
+    }
+  })
+  const hideMenu = useCallback((hidden: boolean) => {
+    setMenuHidden(hidden)
+    try {
+      localStorage.setItem('heyoffice.menuHidden', hidden ? '1' : '0')
+    } catch {
+      // not remembered, still works for this visit
+    }
+  }, [])
+  const collapseMenu = useCallback(() => hideMenu(true), [hideMenu])
   const [banner, setBanner] = useState<string | null>(null)
   /** changes when the person moves to another conversation, not when a draft becomes one: the composer keeps its attachments */
   const [composerKey, setComposerKey] = useState(0)
@@ -597,12 +615,13 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const home = shown === null && empty
 
   return (
-    <div className={`app${(preview || workspace) && activeId ? ' has-preview' : ''}`}>
+    <div className={`app${(preview || workspace) && activeId ? ' has-preview' : ''}${menuHidden ? ' menu-hidden' : ''}`}>
       <Sidebar
         conversations={conversations}
         activeId={activeId}
         page={shown}
         open={sidebarOpen}
+        onCollapse={collapseMenu}
         onClose={closeSidebar}
         onNew={newChat}
         onDelete={remove}
@@ -618,6 +637,11 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           >
             <Menu size={20} />
           </button>
+          {menuHidden && (
+            <button className="icon-btn only-wide" aria-label="Show the menu" title="Show the menu" onClick={() => hideMenu(false)}>
+              <PanelLeftOpen size={20} />
+            </button>
+          )}
           <h1 className="topbar-title">{title}</h1>
           {activeId && (
             <button

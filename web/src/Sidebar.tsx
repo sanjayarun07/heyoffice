@@ -1,4 +1,4 @@
-import { Brain, Clapperboard, KeyRound, LogOut, SquarePen, Trash2, Wand2, X } from 'lucide-react'
+import { Brain, Clapperboard, KeyRound, LogOut, PanelLeftClose, SquarePen, Trash2, Wand2, X } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import type { ConversationSummary, PublicUser } from './api'
 import { AccessPanel } from './AccessPanel'
@@ -11,6 +11,8 @@ interface Props {
   page: 'studio' | 'tools' | null
   open: boolean
   onClose: () => void
+  /** puts the menu away on a wide screen */
+  onCollapse: () => void
   onNew: () => void
   onDelete: (id: string) => void
   user: PublicUser
@@ -32,6 +34,7 @@ export const Sidebar = memo(function Sidebar({
   page,
   open,
   onClose,
+  onCollapse,
   onNew,
   onDelete,
   user,
@@ -66,6 +69,9 @@ export const Sidebar = memo(function Sidebar({
             <span className="brand-mark" aria-hidden="true" />
             HeyOffice
           </span>
+          <button className="icon-btn only-wide" aria-label="Hide the menu" title="Hide the menu" onClick={onCollapse}>
+            <PanelLeftClose size={20} />
+          </button>
           <button className="icon-btn only-narrow" aria-label="Close conversations" onClick={onClose}>
             <X size={20} />
           </button>

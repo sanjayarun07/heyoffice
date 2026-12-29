@@ -43,7 +43,7 @@ import { db } from './db'
 import { MAX_MEMORIES } from './memory'
 import { MAX_REFERENCES } from './library'
 import { removeRemoteFiles, syncFiles } from './filesync'
-import { workspaceOf } from './workspace'
+import { readBoard, workspaceOf, writeBoard } from './workspace'
 import { MAX_WAIT_SECONDS, callDirectTool, directJob, listDirectTools } from './direct'
 import { handlePublicMcp } from './public-mcp'
 import { isUnfilteredModel, matureAllowed } from './mature'
@@ -590,7 +590,16 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     throw new HttpError(404, 'Not found')
   }
 
-  if (action === 'workspace' && method === 'GET') return send(res, 200, { items: await workspaceOf(id) })
+  if (action === 'workspace' && method === 'GET') {
+    const [items, board] = await Promise.all([workspaceOf(id), readBoard(id)])
+    return send(res, 200, { items, board })
+  }
+  // the board as the person arranged it: positions, notes and the links they drew
+  if (action === 'board' && method === 'PUT') {
+    const board = await writeBoard(id, await readJson(req, 256 * 1024))
+    void syncFiles(id, { force: true, quiet: true })
+    return send(res, 200, { board })
+  }
 
   if (action === 'file' && method === 'GET') {
     const rel = url.searchParams.get('path') ?? ''

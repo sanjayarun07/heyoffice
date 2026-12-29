@@ -265,6 +265,10 @@ it was made from (the records the image and media tools keep, joined with the fi
 The board is laid out for you; nodes cannot be dragged or created by hand, and the timeline has one video
 track with no transitions.
 
+**Arranging the board by hand.** Cards can be dragged (or moved with the arrow keys), notes added, and links drawn between any two cards or notes by dragging the dot on a card's edge to another. Select several (shift-click, or the Select button) and **Use in chat** starts a message that names the files, quotes the notes and lists the links among them. Tidy puts the cards back in their automatic places; Undo takes back the last change; the zoom control fits everything in view. With the first change made by hand every card keeps its place, and only pieces made later are placed automatically, in free room. The arrangement is saved with the chat's files (`.board.json`, hidden from the assistant and the file list), so it follows the chat to any server; `PUT /api/conversations/:id/board` saves it and the workspace answer includes it. Limits: 400 positions, 60 notes of 600 characters, 300 links. One person edits a board at a time: two windows open on the same chat overwrite each other's arrangement.
+
+The left menu can be hidden on a wide screen with the button in its header and brought back from the top bar; the choice is remembered on the device.
+
 ## References that hold shots together
 
 - `generate_video` takes `continue_from` (a clip): the new clip starts on that clip's last frame, so two clips

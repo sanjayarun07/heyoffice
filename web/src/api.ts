@@ -113,6 +113,12 @@ export interface AccessKey {
   lastUsedAt?: number
 }
 
+export interface BoardState {
+  pos: Record<string, { x: number; y: number }>
+  notes: Array<{ id: string; x: number; y: number; w: number; h: number; text: string }>
+  links: Array<{ from: string; to: string }>
+}
+
 export interface WorkspaceItem {
   path: string
   kind: 'image' | 'video' | 'audio'
@@ -168,7 +174,10 @@ export const api = {
     }),
   preview: (id: string, path: string, signal?: AbortSignal) =>
     request<Preview>(`/conversations/${id}/preview?path=${encodeURIComponent(path)}`, { signal }),
-  workspace: (id: string, signal?: AbortSignal) => request<{ items: WorkspaceItem[] }>(`/conversations/${id}/workspace`, { signal }),
+  workspace: (id: string, signal?: AbortSignal) => request<{ items: WorkspaceItem[]; board: BoardState }>(`/conversations/${id}/workspace`, { signal }),
+  /** keepalive lets the last save finish when the page is being closed */
+  saveBoard: (id: string, board: BoardState, keepalive = false) =>
+    request<{ board: BoardState }>(`/conversations/${id}/board`, { ...json('PUT', board), keepalive }),
   openInApp: (id: string, path: string) =>
     request<{ ok: true }>(`/conversations/${id}/open`, json('POST', { path })),
   /** `version` (the file's modified time) makes a changed file a new address, so a stale copy is never shown */

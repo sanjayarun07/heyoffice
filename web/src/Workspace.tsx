@@ -1,7 +1,9 @@
-import { ArrowDown, ArrowUp, AudioLines, Download, Film, Plus, RotateCw, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Download, Film, Plus, RotateCw, Trash2, X } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type WorkspaceItem } from './api'
-import { baseName, boardLayout, cutRequest, howLabel, type Cut } from './workspaceLib'
+import { Board } from './Board'
+import { Thumb } from './Thumb'
+import { baseName, cutRequest, howLabel, type BoardState, type Cut } from './workspaceLib'
 
 type View = 'board' | 'timeline' | 'assets'
 
@@ -17,11 +19,6 @@ interface Props {
   onDraft: (text: string) => void
 }
 
-const NODE_W = 176
-const NODE_H = 148
-const GAP_X = 56
-const GAP_Y = 16
-const PAD = 16
 const clock = (s: number): string => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`
 
 /** The pictures, clips and sounds of a chat: as a board of what was made from what, as a timeline to cut, and as a list. */
@@ -31,6 +28,8 @@ export const Workspace = memo(function Workspace({ conversationId, version, runn
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [picked, setPicked] = useState<string | null>(null)
+  /** the board as it was saved, read once: after that the board on screen is the one being edited */
+  const [board, setBoard] = useState<BoardState | null>(null)
 
   useEffect(() => {
     const gone = new AbortController()
@@ -38,6 +37,7 @@ export const Workspace = memo(function Workspace({ conversationId, version, runn
       .workspace(conversationId, gone.signal)
       .then((r) => {
         setItems(r.items)
+        setBoard((had) => had ?? r.board)
         setError(null)
       })
       .catch((err: Error) => {
@@ -89,7 +89,7 @@ export const Workspace = memo(function Workspace({ conversationId, version, runn
           </div>
         </div>
       ) : view === 'board' ? (
-        <Board items={items} url={url} picked={picked} onPick={setPicked} />
+        <Board key={conversationId} conversationId={conversationId} items={items} initial={board ?? { pos: {}, notes: [], links: [] }} url={url} onPick={setPicked} onDraft={onDraft} />
       ) : view === 'timeline' ? (
         <Timeline key={conversationId} items={items} url={url} running={running} onSend={onSend} />
       ) : (
@@ -127,58 +127,6 @@ export const Workspace = memo(function Workspace({ conversationId, version, runn
     </aside>
   )
 })
-
-function Thumb({ item, src }: { item: WorkspaceItem; src: string }) {
-  if (item.kind === 'image') return <img src={src} alt="" loading="lazy" decoding="async" />
-  // #t asks the browser for a frame from past the middle: the first frames of a clip are often dark, or an empty title card
-  if (item.kind === 'video') return <video src={`${src}#t=${item.seconds ? (item.seconds * 0.6).toFixed(1) : '0.1'}`} muted playsInline preload="metadata" tabIndex={-1} />
-  return (
-    <span className="ws-wave" aria-hidden="true">
-      <AudioLines size={28} />
-    </span>
-  )
-}
-
-function Board({ items, url, picked, onPick }: { items: WorkspaceItem[]; url: (i: WorkspaceItem) => string; picked: string | null; onPick: (p: string) => void }) {
-  const { nodes, edges } = useMemo(() => boardLayout(items), [items])
-  const x = (col: number): number => PAD + col * (NODE_W + GAP_X)
-  const y = (row: number): number => PAD + row * (NODE_H + GAP_Y)
-  const width = PAD * 2 + (Math.max(0, ...nodes.map((n) => n.col)) + 1) * (NODE_W + GAP_X) - GAP_X
-  const height = PAD * 2 + (Math.max(0, ...nodes.map((n) => n.row)) + 1) * (NODE_H + GAP_Y) - GAP_Y
-  return (
-    <div className="preview-body ws-board">
-      <div className="ws-canvas" style={{ width, height }}>
-        <svg className="ws-edges" width={width} height={height} aria-hidden="true">
-          {edges.map(({ from, to }) => {
-            const x1 = x(from.col) + NODE_W
-            const y1 = y(from.row) + NODE_H / 2
-            const x2 = x(to.col)
-            const y2 = y(to.row) + NODE_H / 2
-            const mid = (x1 + x2) / 2
-            const lit = picked === from.item.path || picked === to.item.path
-            return <path key={`${from.item.path}>${to.item.path}`} className={lit ? 'lit' : ''} d={`M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`} />
-          })}
-        </svg>
-        {nodes.map((n) => (
-          <button
-            key={n.item.path}
-            className={`ws-node${picked === n.item.path ? ' on' : ''}`}
-            style={{ left: x(n.col), top: y(n.row), width: NODE_W, height: NODE_H }}
-            aria-pressed={picked === n.item.path}
-            aria-label={`${howLabel(n.item.how)}: ${baseName(n.item.path)}`}
-            onClick={() => onPick(n.item.path)}
-          >
-            <span className="ws-node-art">
-              <Thumb item={n.item} src={url(n.item)} />
-              <span className="ws-node-kind">{howLabel(n.item.how)}</span>
-            </span>
-            <span className="ws-node-name">{baseName(n.item.path)}</span>
-          </button>
-        ))}
-      </div>
-    </div>
-  )
-}
 
 function Assets({ items, url, picked, onPick }: { items: WorkspaceItem[]; url: (i: WorkspaceItem) => string; picked: string | null; onPick: (p: string) => void }) {
   const groups: Array<[string, WorkspaceItem[]]> = [

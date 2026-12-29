@@ -65,6 +65,8 @@ To wait for a reply without the event stream, poll `GET /api/conversations/:id` 
 | `GET /api/conversations/:id/preview?path=…` | A preview of a document: page pictures for Office files and PDFs. |
 | `GET /api/conversations/:id/workspace` | Pictures, clips and sounds with `how`, `prompt`, `sources`, `seconds`. |
 
+`GET /api/conversations/:id/workspace` also returns `board`: where the person put the cards, their notes and the links they drew. `PUT /api/conversations/:id/board` saves one: `{ "pos": { "images/a.png": { "x": 24, "y": 24 } }, "notes": [{ "id": "n0000001", "x": 300, "y": 40, "w": 200, "h": 120, "text": "Use the warm one" }], "links": [{ "from": "images/a.png", "to": "note:n0000001" }] }`. Anything outside that shape or its limits is dropped, and the answer is the board as kept.
+
 ## Calling a tool directly
 
 The assistant's tools can be called one at a time, in a chat's files, with inputs you choose: image
