@@ -64,6 +64,13 @@ async function main(): Promise<void> {
       copied++
     }
     console.log(`Conversations: ${copied} copied, ${skipped} already there${unreadable ? `, ${unreadable} unreadable and left out` : ''}`)
+    let notes = 0
+    for (const u of users) {
+      const have = new Set((await to.listMemories(u.id)).map((m) => m.id))
+      for (const m of await from.listMemories(u.id))
+        if (!have.has(m.id) && (await to.addMemory(u.id, m, Number.MAX_SAFE_INTEGER))) notes++
+    }
+    console.log(`Memories: ${notes} copied`)
     await to.close()
   }
 

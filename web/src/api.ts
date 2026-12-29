@@ -7,6 +7,13 @@ import type {
 
 export type { ConversationSummary, FileRef, Step, StreamEvent, UiMessage } from '../../server/types'
 
+/** One note HeyOffice keeps about the person across their chats. */
+export interface Memory {
+  id: string
+  text: string
+  createdAt: number
+}
+
 export interface AppConfig {
   models: Array<{ id: string; label: string; tools: boolean }>
   defaultModel: string
@@ -92,6 +99,9 @@ export const api = {
       { signal },
     ),
   remove: (id: string) => request<{ ok: true }>(`/conversations/${id}`, { method: 'DELETE' }),
+  memories: () => request<{ memories: Memory[]; max: number }>('/memory'),
+  removeMemory: (id: string) => request<{ ok: true }>(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearMemories: () => request<{ ok: true }>('/memory', { method: 'DELETE' }),
   send: (id: string, body: { text: string; attachments: string[]; tagged: string[]; model: string; tools: string[] }) =>
     request<{ userMessage: UiMessage; assistant: UiMessage; title: string }>(
       `/conversations/${id}/messages`,

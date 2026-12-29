@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { MAX_AGENT_STEPS, MAX_TOOL_TEXT, setting } from './config'
 import { syncFiles } from './filesync'
 import { IMAGE_PLACEHOLDER, runLoop } from './loop'
+import { db } from './db'
+import { FORGET, memoryNotes, memoryTools, REMEMBER, runMemoryTool } from './memory'
 import { getToolset, type Toolset } from './mcp'
 import { findModel } from './models'
 import { diffFiles, saveConversation, scanFiles } from './store'
@@ -54,6 +56,9 @@ function systemPrompt(
 
 function stepLabel(name: string, args: Record<string, unknown>): string {
   if (name === USE_SKILL) return `Skill${typeof args.name === 'string' && args.name ? ` · ${args.name}` : ''}`
+  if (name === REMEMBER)
+    return `Saved to memory${typeof args.text === 'string' && args.text ? ` · ${args.text.slice(0, 70)}` : ''}`
+  if (name === FORGET) return 'Removed from memory'
   if (name === REVIEW) {
     const n = Array.isArray(args.files) ? args.files.length : 0
     return `Review${n ? ` · ${n} file${n === 1 ? '' : 's'}` : ''}`
@@ -158,25 +163,42 @@ export async function runTurn(input: TurnInput): Promise<void> {
   const model = await findModel(input.conv.model)
   const toolset = await getToolset(input.conv.id, model && !model.tools ? [] : input.conv.tools)
   try {
-    await turn(input, toolset)
+    await turn(input, toolset, !model || model.tools)
   } finally {
     toolset.release()
   }
 }
 
-async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
+async function turn(input: TurnInput, toolset: Toolset, modelCallsTools: boolean): Promise<void> {
   const { conv, assistant, signal, emit } = input
+  // read once, so the system prompt (and its cache) stays the same for the whole turn
+  const memories = conv.userId
+    ? await (await db()).listMemories(conv.userId).catch((err: Error) => {
+        // a turn is worth more than its background notes
+        console.error(`[memory ${conv.id}] could not be read: ${err.message}`)
+        return []
+      })
+    : []
+  // saving notes does not depend on which tool groups the person switched on
+  const memTools = conv.userId && modelCallsTools ? memoryTools() : []
   // with tools comes the option of handing pieces of work to worker agents
   // and of loading the playbook for the kind of work asked for
   const skills = toolset.tools.length ? skillsFor(await loadSkills(), toolset.serverIds) : []
   const leadSkills = skills.filter((s) => s.role === 'lead')
   const workerSkills = skills.filter((s) => s.role === 'worker')
   const tools = toolset.tools.length
-    ? [...toolset.tools, delegateTool(workerSkills), reviewTool(), ...(leadSkills.length ? [useSkillTool(leadSkills)] : [])]
-    : []
+    ? [
+        ...toolset.tools,
+        delegateTool(workerSkills),
+        reviewTool(),
+        ...(leadSkills.length ? [useSkillTool(leadSkills)] : []),
+        ...memTools,
+      ]
+    : memTools
   const system = [
     systemPrompt(toolset.serverIds.includes('genoffice'), toolset.instructions, toolset.unavailable),
-    ...(tools.length ? [skillNotes(leadSkills, workerSkills), DELEGATE_NOTES, REVIEW_NOTES] : []),
+    ...(toolset.tools.length ? [skillNotes(leadSkills, workerSkills), DELEGATE_NOTES, REVIEW_NOTES] : []),
+    memoryNotes(memories, memTools.length > 0),
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -271,6 +293,7 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
                 isError: true,
               }
         }
+        if (call.name === REMEMBER || call.name === FORGET) return runMemoryTool(conv.userId, call.name, call.args)
         if (call.name !== DELEGATE && call.name !== REVIEW) {
           const outcome = await toolset.call(call.name, call.args, signal)
           return {

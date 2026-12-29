@@ -14,7 +14,7 @@ async function reachable(): Promise<boolean> {
   const client = new pg.Client({ connectionString: URL, connectionTimeoutMillis: 2000 })
   try {
     await client.connect()
-    await client.query('drop table if exists ho_sessions, ho_failures, ho_conversations, ho_users')
+    await client.query('drop table if exists ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     return true
   } catch {
     return false
@@ -71,6 +71,32 @@ function suite(name: string, make: () => Promise<Backend>, enabled: boolean): vo
       // taking the password off and linking Google
       await b.updateUser(user(2, { googleSub: 'g-2' }))
       expect(await b.userById('user-2')).toEqual(user(2, { googleSub: 'g-2' }))
+    })
+
+    it('keeps memories per person, up to a limit', async () => {
+      const note = (n: number) => ({ id: `m${n}`, text: `note ${n}`, createdAt: 2000 + n })
+      expect(await b.listMemories('user-1')).toEqual([])
+      expect(await b.addMemory('user-1', note(2), 3)).toBe(true)
+      expect(await b.addMemory('user-1', note(1), 3)).toBe(true)
+      expect(await b.addMemory('user-2', note(9), 3)).toBe(true)
+      // oldest first, and only this person's
+      expect(await b.listMemories('user-1')).toEqual([note(1), note(2)])
+      expect(await b.addMemory('user-1', note(3), 3)).toBe(true)
+      expect(await b.addMemory('user-1', note(4), 3)).toBe(false)
+      // another person's note cannot be changed or removed with its id
+      expect(await b.updateMemory('user-1', 'm9', 'mine now')).toBe(false)
+      expect(await b.removeMemory('user-1', 'm9')).toBe(false)
+      expect(await b.updateMemory('user-1', 'm2', 'changed')).toBe(true)
+      expect(await b.removeMemory('user-1', 'm1')).toBe(true)
+      expect(await b.removeMemory('user-1', 'm1')).toBe(false)
+      expect((await b.listMemories('user-1')).map((m) => m.text)).toEqual(['changed', 'note 3'])
+      // saving from several chats at once never goes past the limit
+      const many = await Promise.all([5, 6, 7, 8].map((n) => b.addMemory('user-1', note(n), 3)))
+      expect(many.filter(Boolean)).toHaveLength(1)
+      expect(await b.listMemories('user-1')).toHaveLength(3)
+      await b.clearMemories('user-1')
+      expect(await b.listMemories('user-1')).toEqual([])
+      expect(await b.listMemories('user-2')).toEqual([note(9)])
     })
 
     it('refuses two sign-ups for one email arriving together', async () => {
@@ -224,7 +250,7 @@ describe.skipIf(!havePostgres)('postgres only', () => {
   it('creates its tables when two processes start together', async () => {
     const c = new pg.Client({ connectionString: URL })
     await c.connect()
-    await c.query('drop table if exists ho_sessions, ho_failures, ho_conversations, ho_users')
+    await c.query('drop table if exists ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     await c.end()
     const started = await Promise.all([postgresBackend(URL), postgresBackend(URL), postgresBackend(URL)])
     expect(await started[0]!.userCount()).toBe(0)

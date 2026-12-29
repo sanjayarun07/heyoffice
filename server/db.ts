@@ -25,6 +25,13 @@ export interface StoredSession {
   expiresAt: number
 }
 
+/** One thing kept about a person across their conversations. */
+export interface Memory {
+  id: string
+  text: string
+  createdAt: number
+}
+
 export interface Backend {
   kind: 'files' | 'postgres'
 
@@ -67,6 +74,15 @@ export interface Backend {
   stalledRuns(): Promise<string[]>
   /** This process is going away: its turns may be picked up at once instead of after the usual wait. */
   abandonRuns(owner: string): Promise<void>
+
+  /** oldest first */
+  listMemories(userId: string): Promise<Memory[]>
+  /** false when the person already has `max` memories */
+  addMemory(userId: string, memory: Memory, max: number): Promise<boolean>
+  /** false when the person has no memory with that id */
+  updateMemory(userId: string, id: string, text: string): Promise<boolean>
+  removeMemory(userId: string, id: string): Promise<boolean>
+  clearMemories(userId: string): Promise<void>
 
   close(): Promise<void>
 }
@@ -127,6 +143,11 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
   }
   const saveSessions = (): Promise<void> =>
     persist(sessionsFile, JSON.stringify(Object.fromEntries(sessions ?? [])), dataDir, 0o600)
+  const memoriesFile = join(dataDir, 'memories.json')
+  let memories: Record<string, Memory[]> | undefined
+  const loadMemories = async (): Promise<Record<string, Memory[]>> =>
+    (memories ??= await readJson<Record<string, Memory[]>>(memoriesFile, {}))
+  const saveMemories = (): Promise<void> => persist(memoriesFile, JSON.stringify(memories ?? {}), dataDir, 0o600)
 
   let indexLoading: Promise<Map<string, ConversationSummary>> | undefined
   /** One scan, shared by everyone who asks while it runs: a second scan would replace the list and lose a chat made in between. */
@@ -242,6 +263,40 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
       return found
     },
     abandonRuns: async () => undefined,
+
+    listMemories: async (userId) =>
+      [...((await loadMemories())[userId] ?? [])].sort((x, y) => x.createdAt - y.createdAt || x.id.localeCompare(y.id)),
+    addMemory: async (userId, memory, max) => {
+      const all = await loadMemories()
+      const mine = (all[userId] ??= [])
+      if (mine.length >= max) return false
+      mine.push(memory)
+      await saveMemories()
+      return true
+    },
+    updateMemory: async (userId, id, text) => {
+      const found = (await loadMemories())[userId]?.find((m) => m.id === id)
+      if (!found) return false
+      found.text = text
+      await saveMemories()
+      return true
+    },
+    removeMemory: async (userId, id) => {
+      const all = await loadMemories()
+      const mine = all[userId] ?? []
+      const at = mine.findIndex((m) => m.id === id)
+      if (at < 0) return false
+      mine.splice(at, 1)
+      await saveMemories()
+      return true
+    },
+    clearMemories: async (userId) => {
+      const all = await loadMemories()
+      if (!all[userId]?.length) return
+      delete all[userId]
+      await saveMemories()
+    },
+
     close: async () => undefined,
   }
 }
@@ -284,6 +339,13 @@ create table if not exists ho_conversations (
 );
 create index if not exists ho_conversations_user on ho_conversations(user_id, updated_at desc);
 create index if not exists ho_conversations_running on ho_conversations(run_beat) where run_owner is not null;
+create table if not exists ho_memories (
+  id text primary key,
+  user_id text not null references ho_users(id) on delete cascade,
+  text text not null,
+  created_at bigint not null
+);
+create index if not exists ho_memories_user on ho_memories(user_id, created_at);
 `
 
 interface UserRow {
@@ -448,6 +510,42 @@ export async function postgresBackend(url: string): Promise<Backend> {
     abandonRuns: async (owner) => {
       await q('update ho_conversations set run_beat = 0 where run_owner = $1', [owner])
     },
+
+    listMemories: async (userId) =>
+      (
+        await q<{ id: string; text: string; created_at: string }>(
+          'select id, text, created_at from ho_memories where user_id = $1 order by created_at, id',
+          [userId],
+        )
+      ).rows.map((r) => ({ id: r.id, text: r.text, createdAt: Number(r.created_at) })),
+    // the count and the insert are one statement, and the lock keeps two chats saving at once from both passing it
+    addMemory: async (userId, memory, max) => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        await client.query('select pg_advisory_xact_lock(hashtext($1))', [`ho_memories:${userId}`])
+        const added = await client.query(
+          `insert into ho_memories (id, user_id, text, created_at)
+           select $1, $2, $3, $4 where (select count(*) from ho_memories where user_id = $2) < $5`,
+          [memory.id, userId, memory.text, memory.createdAt, max],
+        )
+        await client.query('commit')
+        return added.rowCount === 1
+      } catch (err) {
+        await client.query('rollback').catch(() => undefined)
+        throw err
+      } finally {
+        client.release()
+      }
+    },
+    updateMemory: async (userId, id, text) =>
+      (await q('update ho_memories set text = $3 where user_id = $1 and id = $2', [userId, id, text])).rowCount === 1,
+    removeMemory: async (userId, id) =>
+      (await q('delete from ho_memories where user_id = $1 and id = $2', [userId, id])).rowCount === 1,
+    clearMemories: async (userId) => {
+      await q('delete from ho_memories where user_id = $1', [userId])
+    },
+
     close: () => pool.end(),
   }
 }

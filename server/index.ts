@@ -32,6 +32,7 @@ import { SERVERS, callGenOffice, closeAll, closeConversation } from './mcp'
 import { defaultModel, findModel, getModels } from './models'
 import { getPreview, previewImagePath } from './preview'
 import { db } from './db'
+import { MAX_MEMORIES } from './memory'
 import { removeRemoteFiles, syncFiles } from './filesync'
 import { handOver, isRunning, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
@@ -289,6 +290,22 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       // which model runs tool work when a chat is on Auto; null means Auto itself does
       autoToolsModel: AUTO_TOOLS_MODEL ?? null,
     })
+  }
+
+  if (parts[1] === 'memory') {
+    const store = await db()
+    if (parts.length === 2 && method === 'GET')
+      return send(res, 200, { memories: await store.listMemories(user.id), max: MAX_MEMORIES })
+    if (parts.length === 2 && method === 'DELETE') {
+      await store.clearMemories(user.id)
+      return send(res, 200, { ok: true })
+    }
+    if (parts.length === 3 && method === 'DELETE') {
+      // already gone counts as done: the person may have two tabs open
+      await store.removeMemory(user.id, parts[2]!)
+      return send(res, 200, { ok: true })
+    }
+    throw new HttpError(405, 'Method not allowed')
   }
 
   if (parts[1] !== 'conversations') throw new HttpError(404, 'Not found')

@@ -1,0 +1,150 @@
+import { Trash2, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { api, type Memory } from './api'
+
+interface Props {
+  onClose: () => void
+}
+
+const day = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+
+/** What HeyOffice has saved about the person across their chats, with a way to delete any of it. */
+export function MemoryPanel({ onClose }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [memories, setMemories] = useState<Memory[] | null>(null)
+  const [max, setMax] = useState(0)
+  const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  // a modal <dialog> keeps focus inside, closes on Escape and gives focus back to the button that opened it
+  useEffect(() => {
+    const el = dialog.current
+    if (el && !el.open) el.showModal()
+  }, [])
+
+  useEffect(() => {
+    let gone = false
+    api
+      .memories()
+      .then((r) => {
+        if (gone) return
+        setMemories(r.memories)
+        setMax(r.max)
+      })
+      .catch((err: Error) => {
+        if (!gone) setError(err.message)
+      })
+    return () => {
+      gone = true
+    }
+  }, [])
+
+  async function remove(id: string | 'all'): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      if (id === 'all') await api.clearMemories()
+      else await api.removeMemory(id)
+      setMemories((list) => (id === 'all' ? [] : (list ?? []).filter((m) => m.id !== id)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Try again.')
+    } finally {
+      setBusy(false)
+      setConfirming(null)
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="memory"
+      aria-labelledby="memory-title"
+      onClose={onClose}
+      onClick={(e) => {
+        // a click on the backdrop lands on the dialog element itself
+        if (e.target === dialog.current) dialog.current?.close()
+      }}
+    >
+      <div className="memory-body">
+        <header className="memory-head">
+          <h2 id="memory-title">Memory</h2>
+          <button className="icon-btn" aria-label="Close memory" onClick={() => dialog.current?.close()}>
+            <X size={20} />
+          </button>
+        </header>
+        <p className="memory-intro">
+          What HeyOffice has saved about you, so you do not have to repeat it in a new chat. It saves a note when you
+          tell it something worth keeping; ask it to remember or forget something at any time.
+        </p>
+
+        {error && (
+          <p className="memory-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        {memories === null && !error && <p className="memory-empty">Loading…</p>}
+        {memories?.length === 0 && (
+          <p className="memory-empty">
+            Nothing saved yet. Tell HeyOffice your role, your company or how you like your documents, and it will show
+            up here.
+          </p>
+        )}
+        {!!memories?.length && (
+          <ul className="memory-list">
+            {memories.map((m) => (
+              <li key={m.id}>
+                <span className="memory-text">
+                  {m.text}
+                  <span className="memory-date">Saved {day.format(m.createdAt)}</span>
+                </span>
+                {confirming === m.id ? (
+                  <span className="conv-confirm">
+                    <button className="text-btn danger" disabled={busy} onClick={() => void remove(m.id)}>
+                      Delete
+                    </button>
+                    <button className="text-btn" onClick={() => setConfirming(null)}>
+                      Keep
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    className="icon-btn small"
+                    aria-label={`Delete memory: ${m.text}`}
+                    onClick={() => setConfirming(m.id)}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {!!memories?.length && (
+          <footer className="memory-foot">
+            <span className="memory-count">
+              {memories.length} of {max} saved
+            </span>
+            {confirming === 'all' ? (
+              <span className="conv-confirm">
+                <button className="text-btn danger" disabled={busy} onClick={() => void remove('all')}>
+                  Delete all {memories.length}
+                </button>
+                <button className="text-btn" onClick={() => setConfirming(null)}>
+                  Keep
+                </button>
+              </span>
+            ) : (
+              <button className="text-btn danger" onClick={() => setConfirming('all')}>
+                Delete all
+              </button>
+            )}
+          </footer>
+        )}
+      </div>
+    </dialog>
+  )
+}

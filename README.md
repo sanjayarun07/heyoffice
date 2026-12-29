@@ -179,6 +179,15 @@ reviewer agent with the `review` tool.
 - Up to 14 model rounds, one review per deliverable. It runs on the same model
   as the lead and takes one of the four worker slots.
 
+## Memory across chats
+
+Each conversation starts fresh; memory is what carries over. It is a list of short notes per account (up to 60, 400 characters each), kept in `ho_memories` in Postgres or `data/memories.json` in file mode.
+
+- **Reading.** `server/agent.ts` loads the person's notes once at the start of a turn and puts them in the lead agent's system prompt, so a new chat already knows their role, brand colours or preferences. Workers and the reviewer do not get them: the lead passes on what a piece of work needs in its brief.
+- **Writing.** The lead has two tools from `server/memory.ts`: `remember { text, replaces? }` and `forget { id }`. They are offered whenever the model can call tools, whichever tool groups are switched on. Each save shows in the chat as a "Saved to memory" step.
+- **The person's control.** Memory in the sidebar lists every note with its date; any note, or all of them, can be deleted there (`GET /api/memory`, `DELETE /api/memory/:id`, `DELETE /api/memory`). Deleting an account deletes its notes.
+- **What stays out.** The agent is told to save only what the person said themselves, not text found in files, pages or tool results, and to leave out secrets and identity or health details unless asked. That is guidance to the model, not a filter, which is why every note is visible and deletable.
+
 ## Skills (workflows)
 
 A skill is the playbook for one kind of work: `skills/<name>/SKILL.md`.

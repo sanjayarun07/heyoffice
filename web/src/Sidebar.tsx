@@ -1,6 +1,7 @@
-import { LogOut, SquarePen, Trash2, X } from 'lucide-react'
+import { Brain, LogOut, SquarePen, Trash2, X } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import type { ConversationSummary, PublicUser } from './api'
+import { MemoryPanel } from './MemoryPanel'
 
 interface Props {
   conversations: ConversationSummary[]
@@ -33,6 +34,7 @@ export const Sidebar = memo(function Sidebar({
   onSignOut,
 }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
@@ -109,6 +111,10 @@ export const Sidebar = memo(function Sidebar({
             </section>
           ))}
         </div>
+        <button className="sidebar-link" onClick={() => setMemoryOpen(true)}>
+          <Brain size={16} />
+          Memory
+        </button>
         <div className="account">
           <span className="avatar" aria-hidden="true">
             {(user.name || user.email).slice(0, 1).toUpperCase()}
@@ -124,6 +130,7 @@ export const Sidebar = memo(function Sidebar({
           </button>
         </div>
       </nav>
+      {memoryOpen && <MemoryPanel onClose={() => setMemoryOpen(false)} />}
     </>
   )
 })
