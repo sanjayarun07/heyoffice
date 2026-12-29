@@ -187,6 +187,22 @@ reviewer agent with the `review` tool.
 - **Recreate** puts the example's request in the message box, switches on the tool groups it needs, and leaves it for the person to edit and send. Sending starts an ordinary chat, so everything a chat does (attaching a product photo, the playbooks, review, follow-up edits) applies.
 - Opening a card shows the full image set, video or audio with the request beside it.
 
+## Tools
+
+The **Tools** page (`#/tools`) holds one-step jobs for a picture the person already has: product shot,
+product in a scene, try on, remove background, upscale, new shape, translate the text, makeover, relight and
+another angle.
+Each card shows a before and after. Choosing one opens a small form (the picture or two, and one optional
+detail); Run uploads the pictures into a new chat and sends a ready-made request, so the result is an
+ordinary chat that can be carried on. The list is `web/src/toolsList.ts`; the example pictures are in
+`web/public/tools/`. Tools need the image tool group, and the page says so when it is off.
+
+Three of them (upscale, remove background, try on) are done by a model made for the job, chosen with
+`edit_image`'s `method` (`upscale`, `cutout`, `try_on`): four times the resolution, a truly transparent
+background, and a garment from one picture on the person in another. They take about a minute, and a
+request the gateway times out on is sent once more. The models are `image-upscaler`, `background-remover`
+and `virtual-try-on`, or `HEYOFFICE_UPSCALE_MODEL`, `HEYOFFICE_CUTOUT_MODEL` and `HEYOFFICE_TRY_ON_MODEL`.
+
 ## Memory across chats
 
 Each conversation starts fresh; memory is what carries over. It is a list of short notes per account (up to 60, 400 characters each), kept in `ho_memories` in Postgres or `data/memories.json` in file mode.

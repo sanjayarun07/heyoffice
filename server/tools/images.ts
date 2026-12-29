@@ -10,21 +10,25 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { GATEWAY_URL, gatewayKey } from '../config'
 import {
-  IMAGE_DIR,
-  MAX_INPUT_BYTES,
-  MAX_INPUT_IMAGES,
-  SHAPES,
   edit,
+  editPatiently,
   generate,
+  IMAGE_DIR,
+  type ImageData,
   listImages,
   loadImage,
+  MAX_INPUT_BYTES,
+  MAX_INPUT_IMAGES,
+  type Method,
+  methodProblem,
+  METHODS,
   record,
   resolveInside,
   saveImage,
+  type Shape,
+  SHAPES,
   stemFrom,
   stemOfPath,
-  type ImageData,
-  type Shape,
 } from './images-lib'
 import { smallCopy } from './media-lib'
 
@@ -41,6 +45,7 @@ const INSTRUCTIONS = [
   'When the person asks for a change to a picture ("make it darker", "remove the cup"), edit the file they mean, usually the newest one, and say what should change and what should stay as it is. Generating again from a description gives a different picture, which is rarely what they want.',
   'An edit never replaces its source: it is saved as the next version (name, name-2, name-3), so earlier versions stay available to go back to or branch from.',
   'This chat keeps a history of its pictures. When the person refers to one loosely ("the second logo", "the one before you added the star", "the photo I sent"), list_images shows every picture in order with the instruction that produced it and what it was made from, which is how to tell them apart without guessing. Pictures the person tagged in a message are named in that message; use exactly those.',
+  `Three jobs have a model of their own, chosen with edit_image's method: ${Object.entries(METHODS).map(([k, m]) => `${k} gives ${m.about}`).join('; ')}. Use them when the person asks for exactly that; an ordinary edit cannot add real resolution or true transparency. They are slower, about a minute.`,
   'An edit can draw on several pictures at once: pass them all and say in the prompt what each one is for ("the first image is the product, the second is the background"). For a change with many parts, one clear instruction that lists every part usually works; if a result gets one part wrong, edit that result again for just that part.',
   'Results come back to you as a picture once. Later in a long chat older pictures are no longer in view; use view_image when you need to look at one again, including pictures the person attached.',
   `Saved pictures can be placed into documents by their path. Limits: up to ${MAX_INPUT_IMAGES} source pictures per edit, each at most ${MAX_INPUT_BYTES / 1048576} MB, PNG, JPEG, WebP or GIF.`,
@@ -75,10 +80,17 @@ const TOOLS = [
           maxItems: MAX_INPUT_IMAGES,
           description: `Paths of the source images in this chat's files, such as "${IMAGE_DIR}/cafe-logo.jpg" or an attached "photo.png". The first is the one being changed.`,
         },
-        prompt: { type: 'string', description: 'What to change and what to keep as it is' },
+        prompt: { type: 'string', description: 'What to change and what to keep as it is. Not needed with a method.' },
+        method: {
+          type: 'string',
+          enum: Object.keys(METHODS),
+          description: `Leave out for an ordinary edit. Set it for one of the jobs done by a model made for it: ${Object.entries(METHODS)
+            .map(([k, m]) => `${k} (${m.about})`)
+            .join('; ')}. These take about a minute.`,
+        },
         file_name: { type: 'string', description: 'A short name for the result, without extension. By default the next version of the first source.' },
       },
-      required: ['images', 'prompt'],
+      required: ['images'],
     },
   },
   {
@@ -148,7 +160,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     }
     if (name !== 'generate_image' && name !== 'edit_image') return fail(`Unknown tool: ${name}`)
 
-    const prompt = typeof args.prompt === 'string' ? args.prompt.trim().slice(0, MAX_PROMPT) : ''
+    const method = name === 'edit_image' && args.method != null && args.method !== '' ? args.method : null
+    const prompt =
+      (typeof args.prompt === 'string' ? args.prompt.trim().slice(0, MAX_PROMPT) : '') ||
+      (typeof method === 'string' && method in METHODS ? METHODS[method as Method].prompt : '')
     if (!prompt) return fail('prompt is required')
     const key = gatewayKey()
     if (!key) return fail('Images are not available: the gateway key is not set on the server.')
@@ -166,8 +181,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       : []
     if (!paths.length) return fail('images is required: the paths of the pictures to change')
     if (paths.length > MAX_INPUT_IMAGES) return fail(`At most ${MAX_INPUT_IMAGES} source images per edit`)
+    if (method !== null) {
+      const problem = methodProblem(method, paths.length)
+      if (problem) return fail(problem)
+    }
     const sources = await Promise.all(paths.map((p) => loadImage(ROOT, p)))
-    const image = await edit(GATEWAY_URL, key, EDIT_MODEL, prompt, sources, extra.signal)
+    const image = method
+      ? await editPatiently(GATEWAY_URL, key, METHODS[method as Method].model, prompt, sources, extra.signal)
+      : await edit(GATEWAY_URL, key, EDIT_MODEL, prompt, sources, extra.signal)
     const stem = typeof args.file_name === 'string' && args.file_name.trim() ? stemFrom(args.file_name, prompt) : stemOfPath(paths[0]!)
     const path = await saveImage(ROOT, stem, image)
     await record(ROOT, { path, how: 'edited', prompt, sources: paths, at: Date.now() })

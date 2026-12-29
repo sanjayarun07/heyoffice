@@ -109,3 +109,48 @@ describe('image history', () => {
     expect((await listImages(root)).map((i) => i.path)).toContain('images/x.jpg')
   })
 })
+
+describe('single-purpose image methods', () => {
+  it('says what is wrong with a method request', async () => {
+    const { methodProblem } = await import('../server/tools/images-lib')
+    expect(methodProblem('upscale', 1)).toBeNull()
+    expect(methodProblem('try_on', 2)).toBeNull()
+    expect(methodProblem('try_on', 1)).toMatch(/exactly 2 images.*person first/)
+    expect(methodProblem('cutout', 3)).toMatch(/exactly 1 image;/)
+    expect(methodProblem('sharpen', 1)).toMatch(/must be one of: upscale, cutout, try_on/)
+    expect(methodProblem(7, 1)).toMatch(/must be one of/)
+  })
+
+  it('sends a timed-out request once more and stops after the second timeout', async () => {
+    const { editPatiently } = await import('../server/tools/images-lib')
+    const ok = { bytes: Buffer.from('x'), mimeType: 'image/png', ext: 'png' }
+    let calls = 0
+    const flaky = async () => {
+      if (++calls === 1) throw new Error('The image model refused or failed (HTTP 524): <html>')
+      return ok
+    }
+    expect(await editPatiently('g', 'k', 'm', 'p', [], undefined, flaky as never)).toBe(ok)
+    expect(calls).toBe(2)
+
+    calls = 0
+    const down = async () => {
+      calls++
+      throw new Error('The image model refused or failed (HTTP 408): Read timed out')
+    }
+    await expect(editPatiently('g', 'k', 'm', 'p', [], undefined, down as never)).rejects.toThrow(/timed out twice/)
+    expect(calls).toBe(2)
+
+    calls = 0
+    const refused = async () => {
+      calls++
+      throw new Error('The image model refused or failed (HTTP 400): bad image')
+    }
+    await expect(editPatiently('g', 'k', 'm', 'p', [], undefined, refused as never)).rejects.toThrow(/HTTP 400/)
+    expect(calls).toBe(1)
+
+    calls = 0
+    const stopped = AbortSignal.abort()
+    await expect(editPatiently('g', 'k', 'm', 'p', [], stopped, down as never)).rejects.toThrow(/408/)
+    expect(calls).toBe(1)
+  })
+})

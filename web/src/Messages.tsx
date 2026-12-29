@@ -200,7 +200,7 @@ function elapsed(from: number, now: number): string {
 const SLOW_STEPS: Array<[RegExp, string]> = [
   [/generate_video$/, 'A video clip usually takes one to two minutes.'],
   [/(assemble_video|add_captions)$/, 'Joining and captioning a video takes up to a minute.'],
-  [/(generate_image|edit_image)$/, 'An image usually takes about 20 seconds.'],
+  [/(generate_image|edit_image)$/, 'An image usually takes about 20 seconds; upscaling, cutting out and try-on take about a minute.'],
   [/^delegate$/, 'A worker agent is doing this piece on its own. It can take a few minutes.'],
   [/^review$/, 'A reviewer is checking the finished work. This usually takes under a minute.'],
 ]

@@ -19,6 +19,8 @@ import { PreviewPanel } from './PreviewPanel'
 import { Sidebar } from './Sidebar'
 import { Studio } from './Studio'
 import type { Example } from './studioExamples'
+import { Tools } from './Tools'
+import { TOOLS_NEED } from './toolsList'
 
 export interface PreviewTarget {
   path: string
@@ -30,8 +32,10 @@ function idFromHash(): string | null {
   return m ? m[1]! : null
 }
 
-const STUDIO_HASH = '#/studio'
-const inStudio = (): boolean => window.location.hash === STUDIO_HASH
+type Page = 'studio' | 'tools' | null
+/** a page that is not a conversation, from the address */
+const pageFromHash = (): Page =>
+  window.location.hash === '#/studio' ? 'studio' : window.location.hash === '#/tools' ? 'tools' : null
 
 /** one array for "no tools", so the empty state is not redrawn with a new one on every render */
 const NO_TOOLS: string[] = []
@@ -40,7 +44,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [activeId, setActiveId] = useState<string | null>(idFromHash)
-  const [studio, setStudio] = useState(inStudio)
+  const [page, setPage] = useState<Page>(pageFromHash)
   /** an example's request on its way into the message box */
   const [draft, setDraft] = useState<{ text: string; n: number } | null>(null)
   const [messages, setMessages] = useState<UiMessage[]>([])
@@ -99,8 +103,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   useEffect(() => {
     const onHash = () => {
       setActiveId(idFromHash())
-      setStudio(inStudio())
-      if (inStudio()) setSidebarOpen(false)
+      setPage(pageFromHash())
+      if (pageFromHash()) setSidebarOpen(false)
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
@@ -326,7 +330,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   }, [model, tools])
 
   const send = useCallback(
-    async (text: string, attachments: FileRef[], tagged: FileRef[] = []): Promise<boolean> => {
+    async (text: string, attachments: FileRef[], tagged: FileRef[] = [], withTools?: string[]): Promise<boolean> => {
       if (sendingRef.current) return false
       sendingRef.current = true
       try {
@@ -336,7 +340,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           attachments: attachments.map((a) => a.path),
           tagged: tagged.map((a) => a.path),
           model,
-          tools,
+          tools: withTools ?? tools,
         })
         if (activeRef.current !== id) return true
         loadSeq.current++
@@ -409,7 +413,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const newChat = useCallback(() => {
     window.location.hash = ''
     setActiveId(null)
-    setStudio(false)
+    setPage(null)
     setSidebarOpen(false)
   }, [])
 
@@ -465,8 +469,24 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     }
   }, [])
 
-  const showStudio = studio && !activeId
-  const title = showStudio ? 'Media studio' : (conversations.find((c) => c.id === activeId)?.title ?? 'New chat')
+  /** a tool from the Tools page: the pictures go into a new chat and the request is sent with them */
+  const runTool = useCallback(
+    async (request: string, files: File[]): Promise<boolean> => {
+      const withTools = tools.includes(TOOLS_NEED) ? tools : [...tools, TOOLS_NEED]
+      try {
+        const first = await upload(files[0]!)
+        const rest = await Promise.all(files.slice(1).map((f) => upload(f, first.id)))
+        setTools(withTools)
+        return await send(request, [first.file, ...rest.map((r) => r.file)], [], withTools)
+      } catch (err) {
+        setBanner((err as Error).message)
+        return false
+      }
+    },
+    [tools, upload, send],
+  )
+  const shown: Page = activeId ? null : page
+  const title = shown === 'studio' ? 'Media studio' : shown === 'tools' ? 'Tools' : (conversations.find((c) => c.id === activeId)?.title ?? 'New chat')
   const modelHasTools = config?.models.find((m) => m.id === model)?.tools ?? true
   const empty = !activeId || (!loading && messages.length === 0)
 
@@ -475,7 +495,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
       <Sidebar
         conversations={conversations}
         activeId={activeId}
-        studio={showStudio}
+        page={shown}
         open={sidebarOpen}
         onClose={closeSidebar}
         onNew={newChat}
@@ -507,8 +527,10 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           </div>
         )}
 
-        {showStudio ? (
+        {shown === 'studio' ? (
           <Studio servers={serverIds} onRecreate={recreate} />
+        ) : shown === 'tools' ? (
+          <Tools servers={serverIds} onRun={runTool} />
         ) : empty ? (
           <EmptyState ready={config !== null} tools={modelHasTools ? tools : NO_TOOLS} onPick={pick} />
         ) : (
@@ -523,25 +545,28 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
           />
         )}
 
-        <Composer
-          key={composerKey}
-          config={config}
-          model={model}
-          tools={tools}
-          running={running}
-          onModel={setModel}
-          onTools={setTools}
-          onSend={send}
-          onStop={stop}
-          onUpload={upload}
-          onError={setBanner}
-          tags={tags}
-          onTags={setTags}
-          onToggleTag={toggleTag}
-          images={chatImages}
-          conversationId={activeId}
-          draft={draft}
-        />
+        {/* the Tools page has its own form for each tool, so the message box would only take its room */}
+        {shown !== 'tools' && (
+          <Composer
+            key={composerKey}
+            config={config}
+            model={model}
+            tools={tools}
+            running={running}
+            onModel={setModel}
+            onTools={setTools}
+            onSend={send}
+            onStop={stop}
+            onUpload={upload}
+            onError={setBanner}
+            tags={tags}
+            onTags={setTags}
+            onToggleTag={toggleTag}
+            images={chatImages}
+            conversationId={activeId}
+            draft={draft}
+          />
+        )}
       </main>
       {preview && activeId && (
         <PreviewPanel

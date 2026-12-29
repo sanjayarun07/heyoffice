@@ -307,3 +307,69 @@ export async function listImages(root: string): Promise<ListedImage[]> {
   }
   return out.sort((a, b) => a.at - b.at)
 }
+
+// ---------- single-purpose models ----------
+
+/**
+ * Jobs the general edit model cannot do, each done by a model made for it: real extra resolution,
+ * a truly transparent background, and dressing a person in a garment from another picture.
+ */
+export const METHODS = {
+  upscale: {
+    model: process.env.HEYOFFICE_UPSCALE_MODEL || 'image-upscaler',
+    images: 1,
+    prompt: 'Upscale this image, keeping everything in it the same',
+    about: 'four times the resolution, nothing else changed',
+  },
+  cutout: {
+    model: process.env.HEYOFFICE_CUTOUT_MODEL || 'background-remover',
+    images: 1,
+    prompt: 'Remove the background',
+    about: 'the subject alone on a transparent background (PNG)',
+  },
+  try_on: {
+    model: process.env.HEYOFFICE_TRY_ON_MODEL || 'virtual-try-on',
+    images: 2,
+    prompt: 'Dress the person in the first picture in the garment from the second picture',
+    about: 'the person in the first picture wearing the garment in the second',
+  },
+} as const
+export type Method = keyof typeof METHODS
+
+/** What is wrong with a request for a method, or null when it can run. */
+export function methodProblem(method: unknown, imageCount: number): string | null {
+  if (typeof method !== 'string' || !(method in METHODS))
+    return `method must be one of: ${Object.keys(METHODS).join(', ')}`
+  const need = METHODS[method as Method].images
+  if (imageCount !== need)
+    return `${method} takes exactly ${need} ${need === 1 ? 'image' : 'images'}${method === 'try_on' ? ' (the person first, then the garment)' : ''}; ${imageCount} given`
+  return null
+}
+
+/** The gateway gave up waiting on a slow model; the same request often succeeds when sent again. */
+export function gaveUpWaiting(message: string): boolean {
+  return /HTTP (408|504|524)\b/.test(message)
+}
+
+/** `edit`, sent once more when the gateway timed out on the first attempt. */
+export async function editPatiently(
+  gateway: string,
+  key: string,
+  model: string,
+  prompt: string,
+  sources: Array<ImageData & { path: string }>,
+  signal?: AbortSignal,
+  run: typeof edit = edit,
+): Promise<ImageData> {
+  try {
+    return await run(gateway, key, model, prompt, sources, signal)
+  } catch (err) {
+    if (signal?.aborted || !gaveUpWaiting((err as Error).message)) throw err
+    try {
+      return await run(gateway, key, model, prompt, sources, signal)
+    } catch (again) {
+      if (!gaveUpWaiting((again as Error).message)) throw again
+      throw new Error('The model for this job is slow right now and timed out twice. Try again in a few minutes, or do it another way.')
+    }
+  }
+}

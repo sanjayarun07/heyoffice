@@ -65,7 +65,11 @@ function stepLabel(name: string, args: Record<string, unknown>): string {
   }
   if (name === DELEGATE)
     return `Agent${typeof args.name === 'string' && args.name ? ` · ${args.name.slice(0, 60)}` : ''}`
-  const pretty = name.replace(/^.*__/, '').replace(/_/g, ' ')
+  // a single-purpose image job is named by what it does ("upscale"), not by the tool that carries it
+  const pretty =
+    /edit_image$/.test(name) && typeof args.method === 'string' && args.method
+      ? args.method.replace(/_/g, ' ')
+      : name.replace(/^.*__/, '').replace(/_/g, ' ')
   const target = [
     args.out,
     args.file,

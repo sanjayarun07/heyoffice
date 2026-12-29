@@ -1,4 +1,4 @@
-import { Brain, Clapperboard, LogOut, SquarePen, Trash2, X } from 'lucide-react'
+import { Brain, Clapperboard, LogOut, SquarePen, Trash2, Wand2, X } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import type { ConversationSummary, PublicUser } from './api'
 import { MemoryPanel } from './MemoryPanel'
@@ -6,8 +6,8 @@ import { MemoryPanel } from './MemoryPanel'
 interface Props {
   conversations: ConversationSummary[]
   activeId: string | null
-  /** the media studio is the page on screen */
-  studio: boolean
+  /** the page on screen when it is not a conversation */
+  page: 'studio' | 'tools' | null
   open: boolean
   onClose: () => void
   onNew: () => void
@@ -28,7 +28,7 @@ function groupLabel(updatedAt: number, now: number): string {
 export const Sidebar = memo(function Sidebar({
   conversations,
   activeId,
-  studio,
+  page,
   open,
   onClose,
   onNew,
@@ -69,9 +69,21 @@ export const Sidebar = memo(function Sidebar({
           <SquarePen size={16} />
           New chat
         </button>
-        <a className={`sidebar-link studio-link${studio ? ' active' : ''}`} href="#/studio" aria-current={studio ? 'page' : undefined}>
+        <a
+          className={`sidebar-link studio-link${page === 'studio' ? ' active' : ''}`}
+          href="#/studio"
+          aria-current={page === 'studio' ? 'page' : undefined}
+        >
           <Clapperboard size={16} />
           Media studio
+        </a>
+        <a
+          className={`sidebar-link studio-link${page === 'tools' ? ' active' : ''}`}
+          href="#/tools"
+          aria-current={page === 'tools' ? 'page' : undefined}
+        >
+          <Wand2 size={16} />
+          Tools
         </a>
         <div className="sidebar-list">
           {conversations.length === 0 && <p className="sidebar-empty">No conversations yet.</p>}
