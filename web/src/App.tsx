@@ -346,6 +346,18 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     setPreview({ path: file.path, mtime: file.mtime })
   }, [])
   const closePreview = useCallback(() => setPreview(null), [])
+  // Moving to another chat drops the last chat's messages in the same render, not in the effect after it:
+  // otherwise they are drawn once under the new chat's id and its pictures and videos are requested from the wrong chat.
+  const [shownFor, setShownFor] = useState(activeId)
+  if (shownFor !== activeId) {
+    setShownFor(activeId)
+    if (adopted.current !== activeId) {
+      setMessages([])
+      // so the new chat opens on its loading state, not a flash of the empty start screen
+      if (activeId) setLoading(true)
+    }
+  }
+
   const closeSidebar = useCallback(() => setSidebarOpen(false), [])
 
   const title = conversations.find((c) => c.id === activeId)?.title ?? 'New chat'

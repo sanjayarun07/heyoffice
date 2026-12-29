@@ -97,7 +97,8 @@ export function useSkillTool(lead: Skill[]): ToolDef {
     type: 'function',
     function: {
       name: USE_SKILL,
-      description: 'Load a skill: the playbook for one kind of work. Returns its full text.',
+      // the list is repeated here because a model picking its first tool reads tool descriptions more closely than the system prompt
+      description: `Load the playbook for one kind of work and get its full text. It is the first call for a request that matches one of these, before any file is made, because the playbook usually changes the first step:\n${list(lead)}`,
       parameters: {
         type: 'object',
         properties: { name: { type: 'string', enum: lead.map((s) => s.name) } },

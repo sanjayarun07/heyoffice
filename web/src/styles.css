@@ -581,6 +581,8 @@ th {
   background: var(--bg);
 }
 .image-card {
+  /* a figure comes with 40px side margins of its own, which pushed the card past a phone's edge */
+  margin: 0;
   display: flex;
   flex-direction: column;
   width: 100%;
