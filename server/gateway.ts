@@ -27,6 +27,29 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
+ * Where a reply started going round in circles: the index just after the first copy of a passage that then
+ * repeats at least five more times back to back, or -1. Looks only at the end of the text, so it is cheap to
+ * call as the reply grows.
+ */
+export function repeatStart(text: string): number {
+  const tail = text.slice(-4000)
+  for (const unit of [40, 80, 160, 320]) {
+    if (tail.length < unit * 6) break
+    const last = tail.slice(-unit)
+    // the passage may be longer than `unit`: find its real period from where the last piece occurred before
+    const before = tail.lastIndexOf(last, tail.length - unit - 1)
+    if (before < 0) continue
+    const period = tail.length - unit - before
+    if (period < 20 || tail.length < period * 6) continue
+    const passage = tail.slice(-period)
+    let copies = 1
+    while (tail.length >= period * (copies + 1) && tail.slice(-period * (copies + 1), -period * copies) === passage) copies++
+    if (copies >= 6) return text.length - period * (copies - 1)
+  }
+  return -1
+}
+
+/**
  * One streamed chat completion. Text deltas go to onText as they arrive; tool
  * calls are assembled from their fragments. A request that fails before any
  * byte of the answer arrives is retried twice; after that the stream is the
@@ -102,13 +125,15 @@ export async function streamCompletion(opts: {
   if (!res.body) throw new GatewayError('Gateway returned an empty response')
 
   let text = ''
+  let checkedAt = 0
+  let looping = false
   let finishReason: string | null = null
   const calls: Array<{ id: string; name: string; args: string }> = []
   const decoder = new TextDecoder()
   let pending = ''
 
   const handle = (line: string): void => {
-    if (!line.startsWith('data:')) return
+    if (looping || !line.startsWith('data:')) return
     const data = line.slice(5).trim()
     if (!data || data === '[DONE]') return
     let chunk: {
@@ -139,6 +164,15 @@ export async function streamCompletion(opts: {
     if (typeof delta.content === 'string' && delta.content) {
       text += delta.content
       opts.onText(delta.content)
+      if (text.length - checkedAt >= 400) {
+        checkedAt = text.length
+        const cut = repeatStart(text)
+        if (cut >= 0) {
+          // the model is stuck saying one thing over and over: left alone it runs to its output limit, minutes later
+          text = text.slice(0, cut)
+          looping = true
+        }
+      }
     }
     for (const tc of delta.tool_calls ?? []) {
       // Fragments of one call share an index; a provider that leaves the index out, or gives every call the
@@ -158,6 +192,7 @@ export async function streamCompletion(opts: {
   }
 
   for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+    if (looping) break
     alive()
     pending += decoder.decode(part, { stream: true })
     let nl: number
@@ -167,7 +202,9 @@ export async function streamCompletion(opts: {
       handle(line)
     }
   }
-  if (pending.trim()) handle(pending.trim())
+  if (pending.trim() && !looping) handle(pending.trim())
+  // a tool call cut off with the loop has half its arguments: it is dropped with the repeats
+  if (looping) return { text, finishReason: 'repetition', toolCalls: [] }
 
   return {
     text,

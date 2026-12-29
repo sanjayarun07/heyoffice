@@ -60,6 +60,7 @@ describe('skills on disk', () => {
       'research-report',
       'research-section',
       'storyboard',
+      'ugc-ad',
       'video-production',
       'video-scene',
     ])

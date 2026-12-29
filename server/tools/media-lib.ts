@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { captionArgs, captionLayout, captionSvg, type Caption, type CaptionPosition, type Word } from './captions-lib'
 
 export const VIDEO_DIR = 'videos'
 export const AUDIO_DIR = 'audio'
@@ -96,6 +97,26 @@ export async function frameStrip(file: string, info: MediaInfo, count = 4): Prom
   }
 }
 
+/** The picture cropped from its centre to fill a frame of `size` ("720x1280"), as JPEG: a start image in the clip's own shape. */
+export async function fitToFrame(bytes: Buffer, size: string, signal?: AbortSignal): Promise<Buffer> {
+  const [w, h] = size.split('x').map(Number) as [number, number]
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-fit-'))
+  try {
+    const src = join(dir, 'in')
+    const out = join(dir, 'out.jpg')
+    await writeFile(src, bytes)
+    await run(
+      FFMPEG,
+      ['-v', 'error', '-y', '-i', src, '-vf', `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h}`, '-frames:v', '1', '-q:v', '2', out],
+      30_000,
+      signal,
+    )
+    return await readFile(out)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
 /** A copy of a picture small enough to show a model, as JPEG. */
 export async function smallCopy(file: string, longest = 1280): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'heyoffice-small-'))
@@ -154,7 +175,7 @@ export async function fill(target: { abs: string }, produce: (tmp: string) => Pr
 
 export interface MediaRecord {
   path: string
-  how: 'video' | 'speech' | 'assembled'
+  how: 'video' | 'speech' | 'assembled' | 'captioned'
   prompt: string
   sources?: string[]
   seconds: number
@@ -396,6 +417,107 @@ export async function assemble(input: AssembleInput): Promise<void> {
   const total = input.clips.reduce((sum, c) => sum + c.info.seconds, 0)
   // encoding runs several times faster than real time; the bound only catches a stuck process
   await run(FFMPEG, assembleArgs(input), Math.max(120_000, total * 20_000), input.signal)
+}
+
+// ---------- captions ----------
+
+const TRANSCRIBE_TIMEOUT_MS = 120_000
+export const MAX_CAPTIONS = 150
+
+/** The words spoken in an audio or video file, each with the second it starts and ends. */
+export async function transcribe(gateway: string, key: string, model: string, file: string, signal?: AbortSignal): Promise<Word[]> {
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-stt-'))
+  try {
+    // a small mono copy of the sound alone: quick to send, and all the recogniser uses
+    const audio = join(dir, 'sound.mp3')
+    await run(FFMPEG, ['-v', 'error', '-y', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-q:a', '6', audio], 120_000, signal)
+    const form = new FormData()
+    form.set('model', model)
+    form.set('response_format', 'verbose_json')
+    form.append('timestamp_granularities[]', 'word')
+    form.set('file', new Blob([new Uint8Array(await readFile(audio))], { type: 'audio/mpeg' }), 'sound.mp3')
+    let res: Response
+    try {
+      res = await fetch(`${gateway}/audio/transcriptions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}` },
+        body: form,
+        signal: timed(TRANSCRIBE_TIMEOUT_MS, signal),
+      })
+    } catch (err) {
+      if ((err as Error).name === 'TimeoutError')
+        throw new Error(`The speech recogniser did not answer within ${TRANSCRIBE_TIMEOUT_MS / 1000} seconds`)
+      throw err
+    }
+    if (!res.ok) throw new Error(`The speech recogniser refused or failed (HTTP ${res.status}): ${await errorOf(res)}`)
+    const body = (await res.json()) as { words?: Array<{ word?: unknown; start?: unknown; end?: unknown }> }
+    return (body.words ?? []).flatMap((w) =>
+      typeof w.word === 'string' && typeof w.start === 'number' && typeof w.end === 'number' && w.word.trim()
+        ? [{ word: w.word.trim(), start: w.start, end: w.end }]
+        : [],
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+const CAPTION_FONTS = [
+  process.env.HEYOFFICE_CAPTION_FONT ?? '',
+  '/System/Library/Fonts/Supplemental/Arial Black.ttf',
+  '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+  '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  'C:\\Windows\\Fonts\\ariblk.ttf',
+  'C:\\Windows\\Fonts\\arialbd.ttf',
+]
+let captionFont: Promise<string | undefined> | undefined
+
+/**
+ * One bold font file for the captions. Loading that file takes about 2 ms a caption; loading every font on the
+ * machine, the fallback when none of these exists, takes about 240 ms a caption and holds the process meanwhile.
+ */
+function findCaptionFont(): Promise<string | undefined> {
+  captionFont ??= (async () => {
+    for (const path of CAPTION_FONTS) if (path && (await stat(path).then((s) => s.isFile(), () => false))) return path
+    return undefined
+  })()
+  return captionFont
+}
+
+/** Writes `out`: the video with each caption drawn over it for its time span. */
+export async function burnCaptions(input: {
+  video: string
+  info: MediaInfo
+  captions: Caption[]
+  position: CaptionPosition
+  out: string
+  signal?: AbortSignal
+}): Promise<void> {
+  const width = input.info.width ?? 1280
+  const height = input.info.height ?? 720
+  const layout = captionLayout(width, height, input.position)
+  const { Resvg } = await import('@resvg/resvg-js')
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-captions-'))
+  try {
+    const fontFile = await findCaptionFont()
+    const font = fontFile ? { loadSystemFonts: false, fontFiles: [fontFile] } : { loadSystemFonts: true }
+    const pictures: string[] = []
+    for (const [i, c] of input.captions.entries()) {
+      const png = new Resvg(captionSvg(c.text, width, layout), { font }).render().asPng()
+      const path = join(dir, `${i}.png`)
+      await writeFile(path, png)
+      pictures.push(path)
+    }
+    await run(
+      FFMPEG,
+      captionArgs(input.video, pictures, input.captions, layout.y, input.out),
+      Math.max(120_000, input.info.seconds * 20_000),
+      input.signal,
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 }
 
 export async function sizeOf(path: string): Promise<number> {

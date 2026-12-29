@@ -112,6 +112,35 @@ Settings: `HEYOFFICE_VIDEO_MODEL` (default `seedance-2.0-fast`),
 `FFMPEG_PATH`, `FFPROBE_PATH`. ffmpeg and ffprobe must be installed on the
 server. Music generation is not available; an attached music file can be used.
 
+Long tool work needs a model that keeps taking steps. With the chat on Auto the
+gateway picks the model, and for multi-step work it often picks one that
+describes the steps and stops. Set `HEYOFFICE_AUTO_TOOLS_MODEL` (for example
+`claude-sonnet-5.5`) to run tool work on a named model whenever the chat is on
+Auto; text-only chat stays on Auto.
+
+### Creator-style (UGC) ads
+
+Asking for a UGC ad, creator ad or TikTok/Reels ad for a product loads the
+`ugc-ad` playbook: a vertical 15 to 30 second ad of a person talking to their
+phone about the product.
+
+- Attach a photo of the product and say what it does. Every product shot is
+  made from that photo, and the script only uses claims you gave.
+- The creator is generated. A reference still fixes their look; each shot's
+  still is edited from it, so the same person appears throughout.
+- Shots with a person use the presenter video model (`model: "presenter"` on
+  `generate_video`, `HEYOFFICE_PRESENTER_VIDEO_MODEL`, default `muse-video-2`),
+  which accepts a realistic person as the start image and speaks a quoted line
+  with matching lips. The standard model refuses such images.
+- `add_captions` writes the spoken words on the picture, a few at a time in
+  step with the voice. Timing comes from speech recognition
+  (`HEYOFFICE_TRANSCRIBE_MODEL`, default `stt-timestamps`); the script supplies
+  the spelling. The text is drawn with one bold font found on the machine
+  (`HEYOFFICE_CAPTION_FONT` to choose the file).
+- The playbook keeps the creator from giving first-person results, which ad
+  rules treat as a fake customer review, and the reply reminds you that the
+  video needs an AI-content label on most ad platforms.
+
 ## Sub-agents
 
 When tools are on, the assistant (the lead) also has a `delegate` tool. Each

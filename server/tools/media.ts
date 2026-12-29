@@ -10,27 +10,35 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { writeFile } from 'node:fs/promises'
 import { GATEWAY_URL, gatewayKey } from '../config'
+import { alignScript, chunkCaptions, type CaptionPosition } from './captions-lib'
 import { loadImage, resolveInside, stemFrom } from './images-lib'
 import {
   AUDIO_DIR,
+  MAX_CAPTIONS,
   MAX_CLIPS,
   VIDEO_DIR,
   VIDEO_SHAPES,
   assemble,
+  burnCaptions,
   claim,
   fill,
+  fitToFrame,
   frameStrip,
   generateSpeech,
   generateVideo,
   probe,
   readRecords,
   record,
+  transcribe,
   type VideoShape,
 } from './media-lib'
 
 const ROOT = process.cwd()
 const VIDEO_MODEL = process.env.HEYOFFICE_VIDEO_MODEL || 'seedance-2.0-fast'
+// the model for people on camera: it accepts a start image of a realistic person and matches lips to a quoted line
+const PRESENTER_MODEL = process.env.HEYOFFICE_PRESENTER_VIDEO_MODEL || 'muse-video-2'
 const SPEECH_MODEL = process.env.HEYOFFICE_SPEECH_MODEL || 'kokoro-82m'
+const TRANSCRIBE_MODEL = process.env.HEYOFFICE_TRANSCRIBE_MODEL || 'stt-timestamps'
 const DEFAULT_VOICE = process.env.HEYOFFICE_VOICE || 'af_heart'
 const MIN_SECONDS = 4
 const MAX_SECONDS = 15
@@ -38,10 +46,11 @@ const MAX_SPEECH_CHARS = 4000
 const MAX_PROMPT = 4000
 
 const INSTRUCTIONS = [
-  `These tools make video. generate_video makes one clip of ${MIN_SECONDS} to ${MAX_SECONDS} seconds from a description, optionally starting from a still image; generate_speech makes a voiceover; assemble_video joins clips in order and lays a voiceover and music over them; view_video shows you frames of any video; list_media lists what this chat has made. Results are saved in this chat's files under ${VIDEO_DIR}/ and ${AUDIO_DIR}/ and the person sees a player for each.`,
+  `These tools make video. generate_video makes one clip of ${MIN_SECONDS} to ${MAX_SECONDS} seconds from a description, optionally starting from a still image; generate_speech makes a voiceover; assemble_video joins clips in order and lays a voiceover and music over them; add_captions writes the spoken words on the picture; view_video shows you frames of any video; list_media lists what this chat has made. Results are saved in this chat's files under ${VIDEO_DIR}/ and ${AUDIO_DIR}/ and the person sees a player for each.`,
   'Each clip takes one to three minutes and is billed per second, and is made by a model that sees only its own prompt and start image. A clip started from a still image keeps what the image shows far better than a description does.',
   'Independent tool calls made in the same step run at the same time, up to four. Ask for all the shots of a production together rather than one by one: six clips then take about as long as two.',
-  'When some calls of a batch fail and others succeed, the successful results stand: remake only what failed. A clip the video model refuses (a start image that looks like a real person, sound it flags) will be refused again unchanged, so change the still or the prompt before retrying.',
+  'generate_video has two models. "standard" is for scenes, products and places; it refuses a start image that looks like a real person. "presenter" is for a person on camera: it accepts a realistic person as the start image, and when the prompt gives a line in double quotes with who says it, the person speaks that line with matching lips and the clip carries their voice. A voice is made new for each clip, so describe it in the same words in every clip of one person.',
+  'When some calls of a batch fail and others succeed, the successful results stand: remake only what failed. A clip the video model refuses (a person in the start image on the standard model, sound it flags) will be refused again unchanged, so change the model, the still or the prompt before retrying.',
   'Write the narration for the picture\'s length: spoken English runs about 2.5 words a second. assemble_video cuts sound that runs past the last clip, and its result tells you the lengths, so a mismatch is yours to fix by trimming the script or adding a shot.',
   'You are shown a strip of frames from every clip you make. Look at it before building on the clip: a shot that came out wrong (wrong subject, garbled text, a broken hand) is cheaper to remake now than after assembly. Frames show the picture only; you cannot hear sound.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds at 720p; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. Music cannot be generated here; a music file the person attaches can be laid under the video.`,
@@ -56,9 +65,10 @@ const TOOLS = [
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'What happens in the clip: subject, action, camera movement, setting, style and lighting' },
-        start_image: { type: 'string', description: 'Path of an image in this chat to use as the first frame. The clip takes its look and shape from it.' },
+        start_image: { type: 'string', description: 'Path of an image in this chat to use as the first frame. The clip takes its look from it, and its shape too unless shape is given, in which case the image is cropped from its centre to that shape.' },
         seconds: { type: 'integer', minimum: MIN_SECONDS, maximum: MAX_SECONDS, description: `Length of the clip (default 5)` },
-        shape: { type: 'string', enum: Object.keys(VIDEO_SHAPES), description: 'landscape (16:9, default), portrait (9:16) or square. Keep one shape for every shot of a video.' },
+        shape: { type: 'string', enum: Object.keys(VIDEO_SHAPES), description: 'landscape (16:9, default), portrait (9:16) or square. Give the same shape on every shot of a video, including shots with a start image.' },
+        model: { type: 'string', enum: ['standard', 'presenter'], description: 'standard (default) for scenes and products. presenter for a person on camera, speaking or not: needed whenever the start image shows a realistic person.' },
         file_name: { type: 'string', description: 'A short name without extension, such as "shot-1-door-opens"' },
       },
       required: ['prompt'],
@@ -91,6 +101,21 @@ const TOOLS = [
         file_name: { type: 'string', description: 'A short name without extension, such as "blue-door-ad"' },
       },
       required: ['clips'],
+    },
+  },
+  {
+    name: 'add_captions',
+    description:
+      'Write the spoken words on a video as large captions, a few words at a time in step with the voice, the way short social videos show them. The timing comes from listening to the video\'s own sound. Returns a new file; the original is kept.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        video: { type: 'string', description: 'Path of the video in this chat, usually the assembled one' },
+        script: { type: 'string', description: 'The exact words spoken, in order. Give it whenever you have it: speech recognition times words well but misspells brand and product names, and with the script the captions use your spelling.' },
+        position: { type: 'string', enum: ['lower', 'center', 'upper'], description: 'Where the captions sit (default lower, which stays above the buttons social apps draw at the bottom)' },
+        file_name: { type: 'string', description: 'A short name without extension, such as "glow-serum-ad-captioned"' },
+      },
+      required: ['video'],
     },
   },
   {
@@ -178,11 +203,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const seconds = Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Math.round(Number(args.seconds) || 5)))
       const shape: VideoShape = str(args.shape) in VIDEO_SHAPES ? (str(args.shape) as VideoShape) : 'landscape'
       const startPath = str(args.start_image)
-      const startImage = startPath ? await loadImage(ROOT, startPath) : undefined
+      let startImage: { bytes: Buffer; mimeType: string; ext: string } | undefined = startPath ? await loadImage(ROOT, startPath) : undefined
+      // A clip takes its shape from its start image. When a shape is asked for, the image is cropped to it
+      // first: a square product photo would otherwise give a square clip inside a tall video.
+      if (startImage && str(args.shape) in VIDEO_SHAPES)
+        startImage = { bytes: await fitToFrame(startImage.bytes, VIDEO_SHAPES[shape], extra.signal), mimeType: 'image/jpeg', ext: 'jpg' }
       const bytes = await generateVideo({
         gateway: GATEWAY_URL,
         key,
-        model: VIDEO_MODEL,
+        model: str(args.model) === 'presenter' ? PRESENTER_MODEL : VIDEO_MODEL,
         prompt,
         seconds,
         size: VIDEO_SHAPES[shape],
@@ -271,6 +300,40 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         else if (over < -3) note += `, so the last ${clock(-over)} of picture has no narration`
       }
       return withFrames(note, target.abs, info, Math.min(8, Math.max(4, paths.length)))
+    }
+
+    if (name === 'add_captions') {
+      const path = str(args.video)
+      if (!path) return fail('video is required')
+      const key = gatewayKey()
+      if (!key) return fail('Captions are not available: the gateway key is not set on the server.')
+      const abs = await resolveInside(ROOT, path)
+      const info = await probe(abs)
+      if (!info.hasVideo) return fail(`${path} has no picture`)
+      if (!info.hasAudio) return fail(`${path} has no sound, so there is nothing to time captions to`)
+      const heard = await transcribe(GATEWAY_URL, key, TRANSCRIBE_MODEL, abs, extra.signal)
+      if (!heard.length) return fail(`No speech was heard in ${path}. If the voice is very quiet under music or clip sound, assemble it again with clip_sound "quiet" or "mute".`)
+      const script = str(args.script)
+      const captions = chunkCaptions(script ? alignScript(script, heard) : heard).slice(0, MAX_CAPTIONS)
+      const position: CaptionPosition = ['lower', 'center', 'upper'].includes(str(args.position)) ? (str(args.position) as CaptionPosition) : 'lower'
+      const target = await claim(ROOT, VIDEO_DIR, stemFrom(args.file_name, 'captioned'), 'mp4')
+      await fill(target, (tmp) => burnCaptions({ video: abs, info, captions, position, out: tmp, signal: extra.signal }))
+      const after = await probe(target.abs)
+      await record(ROOT, {
+        path: target.rel,
+        how: 'captioned',
+        prompt: `${captions.length} captions${script ? ' from the script' : ' from what was heard'}`,
+        sources: [path],
+        seconds: after.seconds,
+        at: Date.now(),
+      })
+      const scriptWords = script.split(/\s+/).filter(Boolean).length
+      let note = `Saved as ${target.rel}: ${captions.length} captions over ${clock(after.seconds)}, speech from ${clock(heard[0]!.start)} to ${clock(heard[heard.length - 1]!.end)}.`
+      // a script far from what was heard means the timing was stretched over the wrong words
+      if (script && Math.abs(scriptWords - heard.length) > Math.max(3, heard.length * 0.2))
+        note += ` The script has ${scriptWords} words but ${heard.length} were heard, so the captions may drift from the voice: check that the script is what was recorded.`
+      if (!script) note += ` Heard: "${heard.map((w) => w.word).join(' ').slice(0, 600)}". Check names and spelling; pass the script to correct them.`
+      return withFrames(note, target.abs, after, 6)
     }
 
     return fail(`Unknown tool: ${name}`)

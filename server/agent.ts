@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { MAX_AGENT_STEPS, MAX_TOOL_TEXT } from './config'
+import { MAX_AGENT_STEPS, MAX_TOOL_TEXT, setting } from './config'
 import { syncFiles } from './filesync'
 import { IMAGE_PLACEHOLDER, runLoop } from './loop'
 import { getToolset, type Toolset } from './mcp'
@@ -141,6 +141,9 @@ export function resumeHistory(history: LlmMessage[]): 'answered' | 'continue' {
   return 'continue'
 }
 
+/** HEYOFFICE_AUTO_TOOLS_MODEL: the model that runs tool work when the chat's model is Auto; unset, Auto runs it. */
+const AUTO_TOOLS_MODEL = setting('HEYOFFICE_AUTO_TOOLS_MODEL')
+
 /**
  * Runs one user turn to completion: model round, tool calls, model round, until
  * the model answers without asking for a tool. The assistant message is mutated
@@ -173,10 +176,14 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
   ]
     .filter(Boolean)
     .join('\n\n')
+  // "Auto" lets the gateway pick a model for each request, and for work with tools it often picks one that
+  // announces steps without taking them. When a model is named for that case, tool work runs on it; plain
+  // text chat stays on Auto.
+  const agentModel = conv.model === 'auto-model' && toolset.tools.length > 0 && AUTO_TOOLS_MODEL ? AUTO_TOOLS_MODEL : conv.model
   const systemMessage: LlmMessage = {
     role: 'system',
     // the breakpoint lets Claude models cache the tool list and system prompt across rounds
-    content: conv.model.startsWith('claude')
+    content: agentModel.startsWith('claude')
       ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
       : system,
   }
@@ -206,7 +213,7 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
   let end
   try {
     end = await runLoop({
-      model: conv.model,
+      model: agentModel,
       system: systemMessage,
       messages: history,
       tools,
@@ -266,7 +273,7 @@ async function turn(input: TurnInput, toolset: Toolset): Promise<void> {
         const step = steps.get(call.id)!
         const title = stepLabel(DELEGATE, call.args)
         const worker = await runWorker({
-          model: conv.model,
+          model: agentModel,
           brief,
           toolset,
           skill: workerSkills.find((s) => s.name === call.args.skill),

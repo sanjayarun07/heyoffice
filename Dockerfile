@@ -22,7 +22,8 @@ ARG GENOFFICE_VERSION=0.11.0
 ARG GENOFFICE_DEB_SHA256=a59241bd30dcee12314990f7d438ec2bc4a5e93c5c1c242b203361529dc44c29
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates ffmpeg tini \
+  # fonts-liberation: the bold font the video captions are drawn with
+  && apt-get install -y --no-install-recommends ca-certificates ffmpeg tini fonts-liberation \
   && if [ "$WITH_GENOFFICE" = "1" ] && [ "$TARGETARCH" = "amd64" ]; then \
        apt-get install -y --no-install-recommends curl \
        && curl -fsSL -o /tmp/genoffice.deb \
@@ -30,7 +31,7 @@ RUN apt-get update \
        && echo "${GENOFFICE_DEB_SHA256}  /tmp/genoffice.deb" | sha256sum -c - \
        # a render starts a hidden GenOffice window, so it needs a virtual display and the libraries a desktop would have
        && apt-get install -y --no-install-recommends /tmp/genoffice.deb xvfb libgbm1 libasound2 libxkbcommon0 \
-            fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji fonts-liberation \
+            fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
        && rm -f /tmp/genoffice.deb /opt/GenOffice/resources/app-update.yml \
        && apt-get purge -y curl && apt-get autoremove -y; \
      fi \

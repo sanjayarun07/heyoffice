@@ -172,3 +172,54 @@ describe('htmlToText on pages built to be slow', () => {
     expect(text).toContain('after unclosed')
   })
 })
+
+describe('a model stuck repeating itself', () => {
+  it('finds where the repeats start, and leaves ordinary text and lists alone', async () => {
+    const { repeatStart } = await import('../server/gateway')
+    const sentence = 'I’ll use the script to ensure the captions are accurate. Let’s proceed with adding the captions to the video. '
+    const text = 'Here is the plan for the ad. ' + sentence.repeat(12)
+    const cut = repeatStart(text)
+    expect(cut).toBeGreaterThan(0)
+    expect(text.slice(0, cut).split(sentence.trim()).length - 1).toBeLessThanOrEqual(2)
+    expect(repeatStart('A normal reply. '.repeat(3) + 'Then something else entirely, with no repetition at all in it.')).toBe(-1)
+    const list = Array.from({ length: 60 }, (_, i) => `${i + 1}. Shot ${i + 1}: the creator holds the bottle, ${i * 3} seconds in.`).join('\n')
+    expect(repeatStart(list)).toBe(-1)
+    const table = Array.from({ length: 40 }, (_, i) => `| row ${i} | ${i * 7} | ok |`).join('\n')
+    expect(repeatStart(table)).toBe(-1)
+  })
+
+  it('cuts the stream and reports it', async () => {
+    const sentence = 'Let’s proceed with adding the captions to the video now. '
+    let body = ''
+    for (let i = 0; i < 200; i++) body += line({ content: sentence })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse(body)))
+    const result = await run()
+    expect(result.finishReason).toBe('repetition')
+    expect(result.text.length).toBeLessThan(sentence.length * 4)
+  })
+
+  it('is told once and carries on with the work', async () => {
+    const { REPEAT_NOTE } = await import('../server/loop')
+    const messages: LlmMessage[] = [{ role: 'user', content: 'go' }]
+    let round = 0
+    const end = await runLoop({
+      model: 'm',
+      system: { role: 'system', content: 's' },
+      messages,
+      tools: [],
+      signal: new AbortController().signal,
+      maxRounds: 10,
+      execute: async () => ({ text: 'captioned', images: [], isError: false }),
+      isParallel: () => false,
+      complete: async () => {
+        round++
+        if (round === 1) return { text: 'Let’s proceed.', toolCalls: [], finishReason: 'repetition' }
+        if (round === 2) return { text: '', finishReason: 'tool_calls', toolCalls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'add_captions', arguments: '{}' } }] }
+        return { text: 'Done.', toolCalls: [], finishReason: 'stop' }
+      },
+    })
+    expect(end.text).toBe('Done.')
+    expect(end.toolCalls).toBe(1)
+    expect(messages.filter((m) => m.content === REPEAT_NOTE)).toHaveLength(1)
+  })
+})

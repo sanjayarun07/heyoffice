@@ -7,6 +7,7 @@ import type { LlmMessage } from './types'
 export const MAX_IMAGES_PER_ROUND = 8
 /** larger pictures are not passed on (base64 characters) */
 export const MAX_IMAGE_BASE64 = 2_000_000
+export const REPEAT_NOTE = '[From the chat harness, not the person: your last reply started repeating the same sentence and was cut off there. Do not announce the next step again. Take it now by calling the tool, or if the work is finished, give the person your final answer.]'
 export const EMPTY_REPLY = '[The model returned an empty reply.]'
 export const IMAGE_PLACEHOLDER = '[Rendered images were shown here earlier in the conversation.]'
 
@@ -122,6 +123,7 @@ export async function runLoop(opts: LoopOptions): Promise<LoopEnd> {
   const { messages, signal } = opts
   const complete = opts.complete ?? streamCompletion
   let made = 0
+  let nudged = false
   let last: Completion | undefined
 
   for (let round = 0; round < opts.maxRounds; round++) {
@@ -154,6 +156,12 @@ export async function runLoop(opts: LoopOptions): Promise<LoopEnd> {
       content: completion.text || (toolCalls.length ? null : EMPTY_REPLY),
       ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
     })
+    if (completion.finishReason === 'repetition' && !nudged && round + 1 < opts.maxRounds) {
+      // once per run: told plainly what happened, a model usually picks the work up again with its next tool call
+      nudged = true
+      messages.push({ role: 'user', content: REPEAT_NOTE })
+      continue
+    }
     if (!toolCalls.length)
       return { reason: 'answered', text: completion.text, finishReason: completion.finishReason, toolCalls: made }
 
