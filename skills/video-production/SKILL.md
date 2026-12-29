@@ -64,7 +64,11 @@ Record the narration in the same step as the stills, before any clip is made: it
 
 For a video that should have music, make the bed with generate_music at the video's length (genre, instruments, tempo, mood; "instrumental, no vocals") and pass it to assemble_video as music; it is mixed under the voice. Record the final narration with quality "premium" once the script is settled.
 
-Assemble the clips in order with the narration. The assembly result states both lengths again; if they still differ by more than two seconds, fix and assemble again. Music cannot be generated here; a music file the person attached can go under the video.
+Assemble the clips in order with the narration. The assembly result states both lengths again; if they still differ by more than two seconds, fix and assemble again. A music file the person attached can be passed as music in the same way.
+
+Titles, prices, statistics and end cards are made with motion_graphic, not the video model: it draws text and flat shapes from a description of layers, free and in seconds, and spells every word as written. Make one in the same shape as the clips and put it in the assembly like any other clip. Check its frames for lines that overlap or run off the edge, and remake it if they do.
+
+When the person sends an edit from the timeline (an ordered list of clips with cuts), do exactly that: trim the clips it names, assemble in the order given, and show the result.
 
 Watch the frames of the finished video once before replying.
 

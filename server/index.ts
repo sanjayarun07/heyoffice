@@ -37,6 +37,7 @@ import { db } from './db'
 import { MAX_MEMORIES } from './memory'
 import { MAX_REFERENCES } from './library'
 import { removeRemoteFiles, syncFiles } from './filesync'
+import { workspaceOf } from './workspace'
 import { handOver, isRunning, runningCount, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
   HttpError,
@@ -493,6 +494,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const file: FileRef = { path: name, size: info.size, mtime: info.mtimeMs, change: 'uploaded' }
     return send(res, 201, { file })
   }
+
+  if (action === 'workspace' && method === 'GET') return send(res, 200, { items: await workspaceOf(id) })
 
   if (action === 'file' && method === 'GET') {
     const rel = url.searchParams.get('path') ?? ''

@@ -207,6 +207,7 @@ const SLOW_STEPS: Array<[RegExp, string]> = [
   [/edit_video$/, 'Changing a clip takes two to three minutes.'],
   [/talking_photo$/, 'A talking photo takes one to two minutes.'],
   [/generate_music$/, 'Music takes about half a minute.'],
+  [/motion_graphic$/, 'Drawing a motion graphic takes a few seconds.'],
   [/estimate_cost$/, 'Working out what this plan will cost.'],
   [/^review$/, 'A reviewer is checking the finished work. This usually takes under a minute.'],
 ]

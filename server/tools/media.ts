@@ -39,9 +39,12 @@ import {
   smallCopy,
   trim,
   record,
+  renderMotion,
+  ffmpegAvailable,
   transcribe,
   type VideoShape,
 } from './media-lib'
+import { ENTERS, MOTION_FPS, MOTION_MAX_LAYERS, MOTION_MAX_SECONDS, MOTION_SHAPES, parseMotion } from './motion-lib'
 import { CLIP_MODELS, estimate, pricesFrom, readPlan } from './pricing'
 
 const ROOT = process.cwd()
@@ -86,6 +89,7 @@ const INSTRUCTIONS = [
   'Video is the costly part of this work: a clip is charged by the second and a finished video is usually several clips plus remakes. So when a request will take more than two clips, show the person the plan with the figure from estimate_cost and wait for their go-ahead before making stills or clips. Skip the wait when they have already said to go ahead without checking, and for a single short clip, where asking costs more of their time than the clip does.',
   'Four ways to hold shots together. start_image fixes how a clip begins. reference_images puts a given product or character into a scene that does not exist yet as a still: the model takes the look from the pictures and the scene from the prompt, which saves making a still first when only the subject matters and not the exact framing. continue_from starts a clip on the last frame of an earlier one, which makes one continuous take longer than a single clip allows, or carries a subject from one shot into the next without a jump; continue from the clip you will actually use (a draft\'s last frame is small, so when the join matters continue from the finished clip). end_image fixes where a clip ends: with a first and a last frame the model fills in the movement between them, which is the way to make a planned change (a product turning to show its label, a room going from empty to furnished, one scene becoming another) land exactly. A clip made to end on the next shot\'s start image cuts into it cleanly.',
   'talking_photo makes one portrait speak a recording, lips in step with the words: the way to a spokesperson or testimonial when there is a photo of the person, and the only video tool here that takes a photo of a real person. Record the line with generate_speech first.',
+  'Words and numbers on screen. motion_graphic draws title cards, lower thirds, moving words, counters and simple bar charts from a description of layers, free and in seconds, with every word spelled as you wrote it. Use it for anything that is mainly text or flat shapes (an opening title, a price, a statistic, an end card with the call to action) and keep the video model for filmed-looking shots. Place layers with care: a text line is about 0.58 of its letter height wide per letter, so a 30-letter line at size 10 on a landscape frame is about as wide as the frame; lines closer than their size apart overlap. Look at the returned frames and remake it if anything collides.',
   'Fixing a clip without starting over. trim_video cuts off a weak start or end, free. edit_video changes one thing in a clip and keeps the rest (an object, a colour, the setting, the light): say what changes and what stays. It remakes the clip from the original, so check the frames it returns against the original, and it is charged like a new clip of that length, so count it as a clip in estimate_cost. For a clip whose whole idea is wrong, make it again with generate_video.',
   'The cheap way to a good clip is draft, then finish. quality "draft" makes the clip at 480p for about half the price, which is enough to see whether the shot worked: subject, motion, text. Remake a failed shot as another draft. Then finish_video turns each draft you keep into its 1080p final, the same take made sharper, for a small fraction of the clip\'s price. A drafted and finished clip costs less than one made at standard size and is sharper, so draft first whenever the shot uses the standard or premium model. It takes a minute or two longer. takes makes several versions of one shot at once, each charged: worth it for the shot the video depends on, or when the person wants to choose.',
   `Limits: one clip is ${MIN_SECONDS} to ${MAX_SECONDS} seconds, 480p as a draft, 720p at standard, 1080p once finished; a voiceover call takes up to ${MAX_SPEECH_CHARS} characters; an assembly takes up to ${MAX_CLIPS} clips. generate_music makes an instrumental track of up to ${MAX_MUSIC_SECONDS} seconds for the bed under a video, and a music file the person attaches can be used the same way.`,
@@ -157,6 +161,52 @@ const TOOLS = [
         file_name: { type: 'string', description: 'A short name for the result, without extension. By default the clip\'s name with "-trim".' },
       },
       required: ['video'],
+    },
+  },
+  {
+    name: 'motion_graphic',
+    description:
+      `Make a motion graphic: a title card, a lower third, moving words, a counter or a simple bar chart, drawn on the server from your description. Free and takes seconds, and the words are always spelled right, which the video model cannot promise. You describe the scene as layers; nothing you write is run as code. Up to ${MOTION_MAX_SECONDS} seconds and ${MOTION_MAX_LAYERS} layers at ${MOTION_FPS} frames a second, with a silent sound track so it joins with other clips in assemble_video. It draws flat colour, text, boxes and circles only: no photos, no video, no custom fonts.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        shape: { type: 'string', enum: Object.keys(MOTION_SHAPES), description: 'landscape 1280x720 (default), portrait 720x1280, square 720x720' },
+        seconds: { type: 'number', description: `Length, 1 to ${MOTION_MAX_SECONDS}. Default 5.` },
+        background: { type: 'string', description: 'Hex colour such as #0d0d0f (the default)' },
+        background_to: { type: 'string', description: 'A second hex colour makes the background a top-to-bottom gradient' },
+        layers: {
+          type: 'array',
+          description: 'What is on screen, drawn in order, later over earlier. Positions and sizes are percent of the frame, so 50,50 is the centre.',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['text', 'box', 'circle'] },
+              text: { type: 'string', description: 'For a text: one line. Use one layer per line.' },
+              count: {
+                type: 'object',
+                description: 'For a text: a number that runs from one value to another in place of text, such as 0 to 2400 with suffix "+"',
+                properties: { from: { type: 'number' }, to: { type: 'number' }, decimals: { type: 'number' }, prefix: { type: 'string' }, suffix: { type: 'string' }, seconds: { type: 'number', description: 'How long the count takes. Default 1.5.' } },
+              },
+              x: { type: 'number', description: 'Percent from the left: where a text is anchored (see align), a box\'s left edge, a circle\'s centre' },
+              y: { type: 'number', description: 'Percent from the top: a text\'s middle, a box\'s top edge, a circle\'s centre' },
+              w: { type: 'number', description: 'Box width, percent of the frame width' },
+              h: { type: 'number', description: 'Box height, percent of the frame height' },
+              size: { type: 'number', description: 'Text: letter height as percent of the frame height (default 8; a headline is 10 to 14, a caption 4 to 5). Circle: radius as percent of the frame width. Box: corner radius in pixels.' },
+              color: { type: 'string', description: 'Hex colour. Default white for text, the accent orange for shapes.' },
+              align: { type: 'string', enum: ['left', 'center', 'right'], description: 'Which point of a text sits at x. Default center.' },
+              weight: { type: 'string', enum: ['regular', 'bold'] },
+              opacity: { type: 'number', description: '0 to 1' },
+              from: { type: 'number', description: 'Second it appears. Default 0.' },
+              to: { type: 'number', description: 'Second it leaves. Default the end.' },
+              enter: { type: 'string', enum: [...ENTERS], description: 'How it arrives over half a second: fade (default), rise from below, slide from the left, pop, grow (a box widening from its left edge, a circle from nothing), grow-up (a box rising from its bottom edge, for chart bars), type (a text letter by letter), none' },
+              exit: { type: 'string', enum: ['none', 'fade'] },
+            },
+            required: ['kind'],
+          },
+        },
+        file_name: { type: 'string', description: 'A short name without extension, such as "title-card"' },
+      },
+      required: ['layers'],
     },
   },
   {
@@ -587,6 +637,22 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const done = await probe(target.abs)
       await record(ROOT, { path: target.rel, how: 'trimmed', prompt: `${clock(start)} to ${clock(end)} of ${path}`, sources: [path], seconds: done.seconds, at: Date.now() })
       return say(`Saved as ${target.rel}: ${clock(done.seconds)}, from ${clock(start)} to ${clock(end)} of ${path}`)
+    }
+
+    if (name === 'motion_graphic') {
+      let spec
+      try {
+        spec = parseMotion(args)
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err))
+      }
+      if (!(await ffmpegAvailable())) return fail('Motion graphics are not available: ffmpeg is not installed on the server.')
+      const words = spec.layers.map((l) => l.text).filter(Boolean).join(' / ')
+      const target = await claim(ROOT, VIDEO_DIR, stemFrom(args.file_name, words || 'motion'), 'mp4')
+      await fill(target, (tmp) => renderMotion(spec, tmp, extra.signal))
+      const done = await probe(target.abs)
+      await record(ROOT, { path: target.rel, how: 'motion', prompt: words.slice(0, 400) || 'Motion graphic', seconds: done.seconds, at: Date.now() })
+      return withFrames(`Saved as ${target.rel}: ${clock(done.seconds)}, ${done.width}x${done.height}. Look at the frames: check that nothing overlaps or runs off the edge.`, target.abs, done)
     }
 
     if (name === 'generate_speech') {

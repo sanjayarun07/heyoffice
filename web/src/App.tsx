@@ -1,4 +1,4 @@
-import { Menu, SquarePen } from 'lucide-react'
+import { LayoutGrid, Menu, SquarePen } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   MAX_TAGS,
@@ -16,6 +16,7 @@ import { Composer } from './Composer'
 import { EmptyState, Hero } from './EmptyState'
 import { MessageList } from './Messages'
 import { PreviewPanel } from './PreviewPanel'
+import { Workspace } from './Workspace'
 import { latestMtime, refreshDelay } from './previewFollow'
 import { Sidebar } from './Sidebar'
 import { Studio, StudioHero } from './Studio'
@@ -54,6 +55,8 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const [model, setModel] = useState('')
   const [tools, setTools] = useState<string[]>([])
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  // the board, timeline and assets of the open chat; it shares the right-hand side with the preview
+  const [workspace, setWorkspace] = useState(false)
   // The open preview follows the file being edited, but not edit by edit: see previewFollow.ts
   const previewRef = useRef(preview)
   previewRef.current = preview
@@ -476,11 +479,17 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
     (file: { path: string; mtime: number }) => {
       dropPreviewRefresh()
       previewAt.current = Date.now()
+      setWorkspace(false)
       setPreview({ path: file.path, mtime: file.mtime })
     },
     [dropPreviewRefresh],
   )
   const closePreview = useCallback(() => setPreview(null), [])
+  // grows with every file a reply reports and when a turn ends, so the workspace list is fetched again then
+  const workspaceVersion = messages.reduce((n, m) => n + (m.files?.length ?? 0), 0) * 2 + (running ? 0 : 1)
+  const closeWorkspace = useCallback(() => setWorkspace(false), [])
+  const sendFromWorkspace = useCallback((text: string) => send(text, []), [send])
+  const draftFromWorkspace = useCallback((text: string) => setDraft((d) => ({ text, n: (d?.n ?? 0) + 1 })), [])
   // Moving to another chat drops the last chat's messages in the same render, not in the effect after it:
   // otherwise they are drawn once under the new chat's id and its pictures and videos are requested from the wrong chat.
   const [shownFor, setShownFor] = useState(activeId)
@@ -549,7 +558,7 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
   const home = shown === null && empty
 
   return (
-    <div className={`app${preview ? ' has-preview' : ''}`}>
+    <div className={`app${(preview || workspace) && activeId ? ' has-preview' : ''}`}>
       <Sidebar
         conversations={conversations}
         activeId={activeId}
@@ -571,6 +580,19 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
             <Menu size={20} />
           </button>
           <h1 className="topbar-title">{title}</h1>
+          {activeId && (
+            <button
+              className={`btn ws-open${workspace ? ' on' : ''}`}
+              aria-pressed={workspace}
+              onClick={() => {
+                setPreview(null)
+                setWorkspace((w) => !w)
+              }}
+            >
+              <LayoutGrid size={16} />
+              <span className="btn-label">Workspace</span>
+            </button>
+          )}
           <button className="icon-btn only-narrow" aria-label="New chat" onClick={newChat}>
             <SquarePen size={20} />
           </button>
@@ -630,7 +652,18 @@ export function App({ user, onSignOut }: { user: PublicUser; onSignOut: () => vo
         {shown === 'studio' && <Studio servers={serverIds} onRecreate={recreate} />}
         {home && <EmptyState ready={config !== null} tools={modelHasTools ? tools : NO_TOOLS} onPick={pick} />}
       </main>
-      {preview && activeId && (
+      {workspace && activeId && (
+        <Workspace
+          key={activeId}
+          conversationId={activeId}
+          version={workspaceVersion}
+          running={running}
+          onClose={closeWorkspace}
+          onSend={sendFromWorkspace}
+          onDraft={draftFromWorkspace}
+        />
+      )}
+      {preview && !workspace && activeId && (
         <PreviewPanel
           conversationId={activeId}
           target={preview}

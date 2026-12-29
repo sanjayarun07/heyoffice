@@ -93,6 +93,17 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+export interface WorkspaceItem {
+  path: string
+  kind: 'image' | 'video' | 'audio'
+  size: number
+  mtime: number
+  how: string
+  prompt?: string
+  sources: string[]
+  seconds?: number
+}
+
 export const api = {
   authState: () => request<AuthState>('/auth/state'),
   signIn: (body: { email: string; password: string }) =>
@@ -130,6 +141,7 @@ export const api = {
     }),
   preview: (id: string, path: string, signal?: AbortSignal) =>
     request<Preview>(`/conversations/${id}/preview?path=${encodeURIComponent(path)}`, { signal }),
+  workspace: (id: string, signal?: AbortSignal) => request<{ items: WorkspaceItem[] }>(`/conversations/${id}/workspace`, { signal }),
   openInApp: (id: string, path: string) =>
     request<{ ok: true }>(`/conversations/${id}/open`, json('POST', { path })),
   /** `version` (the file's modified time) makes a changed file a new address, so a stale copy is never shown */

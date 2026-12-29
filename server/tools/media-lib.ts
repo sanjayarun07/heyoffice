@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { MOTION_FPS, motionArgs, motionFrame, motionFrameCount, type MotionSpec } from './motion-lib'
 import { captionArgs, captionLayout, captionSvg, type Caption, type CaptionPosition, type Word } from './captions-lib'
 
 export const VIDEO_DIR = 'videos'
@@ -213,7 +214,7 @@ export async function fill(target: { abs: string }, produce: (tmp: string) => Pr
 
 export interface MediaRecord {
   path: string
-  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed' | 'music' | 'talking'
+  how: 'video' | 'speech' | 'assembled' | 'captioned' | 'finished' | 'edited' | 'trimmed' | 'music' | 'talking' | 'motion'
   prompt: string
   sources?: string[]
   seconds: number
@@ -701,6 +702,61 @@ export async function burnCaptions(input: {
       Math.max(120_000, input.info.seconds * 20_000),
       input.signal,
     )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+const REGULAR_FONTS = [
+  process.env.HEYOFFICE_MOTION_FONT ?? '',
+  '/System/Library/Fonts/Supplemental/Arial.ttf',
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+  '/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  'C:\\Windows\\Fonts\\arial.ttf',
+]
+const BOLD_FONTS = [
+  '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+  '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  'C:\\Windows\\Fonts\\arialbd.ttf',
+]
+let motionFonts: Promise<string[]> | undefined
+function findMotionFonts(): Promise<string[]> {
+  motionFonts ??= (async () => {
+    const first = async (paths: string[]): Promise<string | undefined> => {
+      for (const path of paths) if (path && (await stat(path).then((s) => s.isFile(), () => false))) return path
+      return undefined
+    }
+    return [await first(REGULAR_FONTS), await first(BOLD_FONTS)].filter((f): f is string => !!f)
+  })()
+  return motionFonts
+}
+
+/**
+ * Writes `out`: the motion graphic drawn frame by frame. A frame that is the same as the one before it (a hold) is
+ * not drawn again. Drawing holds the process for a few milliseconds a frame, and gives way between frames.
+ */
+export async function renderMotion(spec: MotionSpec, out: string, signal?: AbortSignal): Promise<void> {
+  const { Resvg } = await import('@resvg/resvg-js')
+  const fontFiles = await findMotionFonts()
+  const font = fontFiles.length ? { loadSystemFonts: false, fontFiles, defaultFontFamily: 'Arial' } : { loadSystemFonts: true }
+  const dir = await mkdtemp(join(tmpdir(), 'heyoffice-motion-'))
+  try {
+    const frames = motionFrameCount(spec)
+    let lastSvg = ''
+    let lastPng: Buffer = Buffer.alloc(0)
+    for (let i = 0; i < frames; i++) {
+      if (signal?.aborted) throw new Error('Stopped')
+      const svg = motionFrame(spec, i / MOTION_FPS)
+      if (svg !== lastSvg) {
+        lastPng = new Resvg(svg, { font }).render().asPng()
+        lastSvg = svg
+      }
+      await writeFile(join(dir, `${String(i).padStart(5, '0')}.png`), lastPng)
+    }
+    await run(FFMPEG, motionArgs(join(dir, '%05d.png'), frames / MOTION_FPS, out), 300_000, signal)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

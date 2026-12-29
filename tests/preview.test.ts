@@ -85,8 +85,12 @@ describe('document previews', () => {
     await expect(asked).rejects.toMatchObject({ status: 499 })
     expect(await previews()).toEqual(before)
     await renders[0]!.finish()
-    await vi.waitFor(async () => expect(await previews()).toHaveLength(before.length + 1))
-    expect((await previews()).some((n) => n.includes('.part-'))).toBe(false)
+    // the pages are written under a ".part-" name and renamed when whole: wait for the finished name, not just one more entry
+    await vi.waitFor(async () => {
+      const now = await previews()
+      expect(now).toHaveLength(before.length + 1)
+      expect(now.some((n) => n.includes('.part-'))).toBe(false)
+    })
     expect(await getPreview(ID, doc)).toMatchObject({ kind: 'images', pages: ['page-1.png', 'page-2.png'] })
     expect(renders).toHaveLength(1)
   })

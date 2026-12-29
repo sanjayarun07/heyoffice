@@ -229,6 +229,34 @@ It needs object storage (`HEYOFFICE_S3_BUCKET`); without it the tool says so. An
 new clip of the same length. The gateway's dedicated editing models (`flux-video-edit`, `aleph-2`,
 `gemini-omni`) refuse every request form tried so far, so edits run on the standard video model.
 
+### Motion graphics
+
+`motion_graphic` makes title cards, lower thirds, moving words, counters and simple bar charts. The model
+describes the scene as layers (text, boxes, circles; where each sits, when it is on screen, how it arrives:
+fade, rise, slide, pop, grow, type) and the server draws every frame itself and encodes them with ffmpeg.
+Nothing the model writes is run as code, so this needs no sandbox; colours are taken only as hex values and
+text is escaped. Up to 30 seconds and 40 layers at 24 frames a second, 1280x720, 720x1280 or 720x720, with
+a silent sound track so the clip joins with others. A six-second graphic takes about two seconds to make and
+costs nothing. It draws flat colour only: no photos, video or custom fonts (`HEYOFFICE_MOTION_FONT` sets the
+regular font file). Free-form animation written as code (the way Remotion or a browser canvas works) is not
+built: that would run model-written code and needs an isolated sandbox first.
+
+### Workspace: board, timeline and assets
+
+The Workspace button at the top of a chat opens a panel beside it, drawn from `GET
+/api/conversations/<id>/workspace`: every picture, clip and sound in the chat with how it was made and what
+it was made from (the records the image and media tools keep, joined with the files on disk; the newest 300).
+
+- **Board** lays the pieces out left to right, each one column right of what it was made from, with lines
+  between them. Choosing a piece shows it, the request that made it, and "Use in chat".
+- **Timeline** builds a cut: add clips, reorder them, set the part of each to keep, pick a narration and a
+  music file, and play it through in the panel. "Make this video" sends the cut to the chat as a message,
+  and the assistant trims and joins the clips with the same tools as always. Nothing is rendered in the browser.
+- **Assets** lists everything by kind.
+
+The board is laid out for you; nodes cannot be dragged or created by hand, and the timeline has one video
+track with no transitions.
+
 ## References that hold shots together
 
 - `generate_video` takes `continue_from` (a clip): the new clip starts on that clip's last frame, so two clips
