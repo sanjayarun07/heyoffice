@@ -46,6 +46,7 @@ import { removeRemoteFiles, syncFiles } from './filesync'
 import { workspaceOf } from './workspace'
 import { MAX_WAIT_SECONDS, callDirectTool, directJob, listDirectTools } from './direct'
 import { handlePublicMcp } from './public-mcp'
+import { MAX_WEBHOOKS, WEBHOOK_EVENTS, createWebhook, listWebhooks, removeWebhook, testWebhook } from './webhooks'
 import { handOver, isRunning, runningCount, startRecovery, startRun, stopRun, subscribe } from './runs'
 import {
   HttpError,
@@ -340,6 +341,20 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       await removeApiKey(owner, parts[2]!)
       return send(res, 200, { ok: true })
     }
+    throw new HttpError(405, 'Method not allowed')
+  }
+
+  // webhooks: where to send a message when work finishes; managed from a signed-in browser, like access keys
+  if (parts[1] === 'webhooks') {
+    const owner = await requireSessionUser(req)
+    if (parts.length === 2 && method === 'GET')
+      return send(res, 200, { webhooks: await listWebhooks(owner.id), max: MAX_WEBHOOKS, events: WEBHOOK_EVENTS })
+    if (parts.length === 2 && method === 'POST') return send(res, 201, await createWebhook(owner.id, await readJson(req)))
+    if (parts.length === 3 && method === 'DELETE') {
+      await removeWebhook(owner.id, parts[2]!)
+      return send(res, 200, { ok: true })
+    }
+    if (parts.length === 4 && parts[3] === 'test' && method === 'POST') return send(res, 200, await testWebhook(owner.id, parts[2]!))
     throw new HttpError(405, 'Method not allowed')
   }
 

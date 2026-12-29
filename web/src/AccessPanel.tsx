@@ -1,6 +1,6 @@
 import { Check, Copy, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, type AccessKey } from './api'
+import { api, type AccessKey, type Webhook } from './api'
 
 interface Props {
   onClose: () => void
@@ -20,6 +20,12 @@ export function AccessPanel({ onClose }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [hooks, setHooks] = useState<Webhook[] | null>(null)
+  const [maxHooks, setMaxHooks] = useState(0)
+  const [hookUrl, setHookUrl] = useState('')
+  /** the signing secret of the webhook just added: shown this once */
+  const [freshHook, setFreshHook] = useState<{ id: string; secret: string } | null>(null)
+  const [tested, setTested] = useState<{ id: string; ok: boolean; status: string } | null>(null)
   const endpoint = `${window.location.origin}/mcp`
 
   useEffect(() => {
@@ -39,10 +45,69 @@ export function AccessPanel({ onClose }: Props) {
       .catch((err: Error) => {
         if (!gone) setError(err.message)
       })
+    // a separate list: if it cannot be read, the keys are still shown
+    api
+      .webhooks()
+      .then((r) => {
+        if (gone) return
+        setHooks(r.webhooks)
+        setMaxHooks(r.max)
+      })
+      .catch(() => {
+        if (!gone) setHooks([])
+      })
     return () => {
       gone = true
     }
   }, [])
+
+  async function addHook(): Promise<void> {
+    if (busy || !hookUrl.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      const made = await api.createWebhook(hookUrl.trim())
+      setHooks((list) => [...(list ?? []), made.webhook])
+      setFreshHook({ id: made.webhook.id, secret: made.secret })
+      setHookUrl('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeHook(id: string): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await api.removeWebhook(id)
+      setHooks((list) => (list ?? []).filter((h) => h.id !== id))
+      if (freshHook?.id === id) setFreshHook(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Try again.')
+    } finally {
+      setBusy(false)
+      setConfirming(null)
+    }
+  }
+
+  async function testHook(id: string): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    setTested(null)
+    try {
+      const result = await api.testWebhook(id)
+      setTested({ id, ...result })
+      setHooks((list) => (list ?? []).map((h) => (h.id === id ? { ...h, lastStatus: result.status, lastAt: Date.now() } : h)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function create(): Promise<void> {
     if (busy) return
@@ -189,6 +254,84 @@ export function AccessPanel({ onClose }: Props) {
             </button>
           </div>
           <pre className="access-code">{`claude mcp add --transport http heyoffice ${endpoint} \\\n  --header "Authorization: Bearer YOUR_KEY"`}</pre>
+
+          <h3 className="memory-section">Webhooks</h3>
+          <p className="memory-intro">
+            HeyOffice sends a signed message to your address when a chat finishes its reply or a direct tool call finishes, so
+            your program does not have to keep asking.
+          </p>
+          {freshHook && (
+            <div className="access-fresh" role="status">
+              <strong>Copy the signing secret now</strong>
+              <span>It is shown this once. Use it to check that a message really came from HeyOffice.</span>
+              <div className="access-copy">
+                <code>{freshHook.secret}</code>
+                <button className="btn" onClick={() => void copy('secret', freshHook.secret)}>
+                  {copied === 'secret' ? <Check size={16} /> : <Copy size={16} />}
+                  {copied === 'secret' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          )}
+          <form
+            className="access-new"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void addHook()
+            }}
+          >
+            <label className="field">
+              <span>New webhook address</span>
+              <input
+                type="url"
+                value={hookUrl}
+                onChange={(e) => setHookUrl(e.target.value)}
+                maxLength={500}
+                placeholder="https://example.com/hooks/heyoffice"
+                disabled={hooks !== null && maxHooks > 0 && hooks.length >= maxHooks}
+              />
+            </label>
+            <button className="btn-wide primary" type="submit" disabled={busy || !hookUrl.trim()}>
+              Add webhook
+            </button>
+          </form>
+          {!!hooks?.length && (
+            <ul className="memory-list access-hooks">
+              {hooks.map((h) => (
+                <li key={h.id}>
+                  <span className="memory-text">
+                    <span className="access-url">{h.url}</span>
+                    <span className="memory-date">
+                      {tested?.id === h.id
+                        ? `Test: ${tested.status}${tested.ok ? '' : ' (not accepted)'}`
+                        : h.lastStatus
+                          ? `Last delivery ${day.format(h.lastAt ?? h.createdAt)}: ${h.lastStatus}`
+                          : 'Nothing sent yet'}
+                    </span>
+                  </span>
+                  {confirming === `hook:${h.id}` ? (
+                    <span className="conv-confirm">
+                      <button className="text-btn danger" disabled={busy} onClick={() => void removeHook(h.id)}>
+                        Remove
+                      </button>
+                      <button className="text-btn" onClick={() => setConfirming(null)}>
+                        Keep
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="conv-confirm">
+                      <button className="text-btn" disabled={busy} onClick={() => void testHook(h.id)}>
+                        Test
+                      </button>
+                      <button className="icon-btn small" aria-label={`Remove webhook ${h.url}`} onClick={() => setConfirming(`hook:${h.id}`)}>
+                        <Trash2 size={16} />
+                      </button>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
 
           <h3 className="memory-section">Call the API</h3>
           <p className="memory-intro">Every action in this app is an API call. Send the key in an Authorization header.</p>

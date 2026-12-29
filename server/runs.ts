@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { runTurn } from './agent'
 import { db } from './db'
 import { syncFiles } from './filesync'
+import { fileUrl, notify } from './webhooks'
 import { GatewayError } from './gateway'
 import { getConversation, HttpError, pin, saveConversation, settleInterrupted, unpin } from './store'
 import type { Conversation, FileRef, StreamEvent, UiMessage } from './types'
@@ -177,6 +178,13 @@ function drive(
       await letGo(conv.id, run).catch((err) => console.error(`[run ${conv.id}] release failed`, err))
       if (assistant.error) emit({ type: 'error', message: assistant.error })
       emit({ type: 'done', stopped })
+      notify(conv.userId, 'conversation.completed', {
+        conversation: { id: conv.id, title: conv.title },
+        status: assistant.error ? 'failed' : stopped ? 'stopped' : 'completed',
+        ...(assistant.error ? { error: assistant.error } : {}),
+        reply: assistant.text ?? '',
+        files: (assistant.files ?? []).map((f) => ({ path: f.path, size: f.size, url: fileUrl(conv.id, f.path) })),
+      })
       run.listeners.clear()
     }
   })()

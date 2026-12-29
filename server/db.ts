@@ -31,6 +31,19 @@ export interface ApiKey {
   lastUsedAt?: number
 }
 
+/** An address an account wants told when work finishes. The secret signs each delivery. */
+export interface Webhook {
+  id: string
+  userId: string
+  url: string
+  secret: string
+  events: string[]
+  createdAt: number
+  /** when the last delivery was tried, and how it went */
+  lastAt?: number
+  lastStatus?: string
+}
+
 export interface StoredSession {
   userId: string
   expiresAt: number
@@ -76,6 +89,11 @@ export interface Backend {
   /** false when the account has no key with that id */
   deleteApiKey(userId: string, id: string): Promise<boolean>
   touchApiKey(id: string, at: number): Promise<void>
+
+  putWebhook(hook: Webhook): Promise<void>
+  webhooksOf(userId: string): Promise<Webhook[]>
+  deleteWebhook(userId: string, id: string): Promise<boolean>
+  noteWebhook(id: string, status: string, at: number): Promise<void>
 
   /** failed sign-ins under this key since the given time */
   failures(key: string, since: number): Promise<number>
@@ -182,6 +200,10 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
   const loadKeys = async (): Promise<Map<string, ApiKey>> =>
     (apiKeys ??= new Map(Object.entries(await readJson<Record<string, ApiKey>>(keysFile, {}))))
   const saveKeys = (): Promise<void> => persist(keysFile, JSON.stringify(Object.fromEntries(apiKeys ?? [])), dataDir, 0o600)
+  const hooksFile = join(dataDir, 'webhooks.json')
+  let webhooks: Webhook[] | undefined
+  const loadHooks = async (): Promise<Webhook[]> => (webhooks ??= await readJson<Webhook[]>(hooksFile, []))
+  const saveHooks = (): Promise<void> => persist(hooksFile, JSON.stringify(webhooks ?? []), dataDir, 0o600)
   const memoriesFile = join(dataDir, 'memories.json')
   let memories: Record<string, Memory[]> | undefined
   const loadMemories = async (): Promise<Record<string, Memory[]>> =>
@@ -274,6 +296,27 @@ export function fileBackend(dataDir: string = DATA_DIR, conversationsDir: string
         await saveKeys()
         return
       }
+    },
+
+    putWebhook: async (hook) => {
+      ;(await loadHooks()).push(hook)
+      await saveHooks()
+    },
+    webhooksOf: async (userId) => (await loadHooks()).filter((h) => h.userId === userId).map((h) => ({ ...h })),
+    deleteWebhook: async (userId, id) => {
+      const all = await loadHooks()
+      const i = all.findIndex((h) => h.id === id && h.userId === userId)
+      if (i < 0) return false
+      all.splice(i, 1)
+      await saveHooks()
+      return true
+    },
+    noteWebhook: async (id, status, at) => {
+      const hook = (await loadHooks()).find((h) => h.id === id)
+      if (!hook) return
+      hook.lastStatus = status
+      hook.lastAt = at
+      await saveHooks()
     },
 
     putSession: async (key, session) => {
@@ -438,6 +481,17 @@ create table if not exists ho_api_keys (
   last_used_at bigint
 );
 create index if not exists ho_api_keys_user on ho_api_keys(user_id);
+create table if not exists ho_webhooks (
+  id text primary key,
+  user_id text not null references ho_users(id) on delete cascade,
+  url text not null,
+  secret text not null,
+  events text not null,
+  created_at bigint not null,
+  last_at bigint,
+  last_status text
+);
+create index if not exists ho_webhooks_user on ho_webhooks(user_id);
 create table if not exists ho_failures (
   key text not null,
   at bigint not null
@@ -570,6 +624,30 @@ export async function postgresBackend(url: string): Promise<Backend> {
     deleteApiKey: async (userId, id) => (await q('delete from ho_api_keys where user_id = $1 and id = $2', [userId, id])).rowCount === 1,
     touchApiKey: async (id, at) => {
       await q('update ho_api_keys set last_used_at = $2 where id = $1', [id, at])
+    },
+
+    putWebhook: async (h) => {
+      await q('insert into ho_webhooks (id, user_id, url, secret, events, created_at) values ($1,$2,$3,$4,$5,$6)', [h.id, h.userId, h.url, h.secret, JSON.stringify(h.events), h.createdAt])
+    },
+    webhooksOf: async (userId) =>
+      (
+        await q<{ id: string; user_id: string; url: string; secret: string; events: string; created_at: string; last_at: string | null; last_status: string | null }>(
+          'select id, user_id, url, secret, events, created_at, last_at, last_status from ho_webhooks where user_id = $1 order by created_at, id',
+          [userId],
+        )
+      ).rows.map((r) => ({
+        id: r.id,
+        userId: r.user_id,
+        url: r.url,
+        secret: r.secret,
+        events: JSON.parse(r.events) as string[],
+        createdAt: Number(r.created_at),
+        lastAt: r.last_at === null ? undefined : Number(r.last_at),
+        lastStatus: r.last_status ?? undefined,
+      })),
+    deleteWebhook: async (userId, id) => (await q('delete from ho_webhooks where user_id = $1 and id = $2', [userId, id])).rowCount === 1,
+    noteWebhook: async (id, status, at) => {
+      await q('update ho_webhooks set last_status = $2, last_at = $3 where id = $1', [id, status, at])
     },
 
     putSession: async (key, s) => {

@@ -101,3 +101,38 @@ music tools spend the account's gateway credit, exactly as they do for the assis
 - Keys have no scopes: every key has the account's full access.
 - The MCP endpoint keeps no session, so it sends no progress notifications; use `wait_seconds` and the
   follow-up tools.
+
+## Webhooks
+
+Instead of asking again and again whether work has finished, give HeyOffice an address and it will tell you. Add one under
+**API and MCP → Webhooks** in the app (up to 5 per account). The signing secret is shown once, when the webhook is added.
+
+HeyOffice sends a `POST` with a JSON body when:
+
+| Event | When | Body, besides `event`, `delivery` and `created_at` |
+| --- | --- | --- |
+| `conversation.completed` | A chat finishes its reply, however the message was sent (app, API or MCP) | `conversation {id, title}`, `status` (`completed`, `failed` or `stopped`), `reply`, `files [{path, size, url}]`, `error` when it failed |
+| `tool.completed` | A direct tool call finishes | `conversation`, `job`, `tool`, `status` (`completed` or `failed`), `text`, `files` |
+| `ping` | You press **Test** | `message` |
+
+Each file's `url` is downloaded with your access key, like any other file.
+
+**Check the signature.** Every delivery carries `X-HeyOffice-Signature: t=<seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256
+of `<seconds>.<raw body>` with your signing secret. Compute it over the body exactly as received, compare in constant
+time, and refuse a `t` that is more than a few minutes old.
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
+function fromHeyOffice(secret, header, rawBody) {
+  const [, t, v1] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(header ?? '') ?? []
+  if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false
+  const expected = createHmac('sha256', secret).update(`${t}.${rawBody}`).digest()
+  return timingSafeEqual(expected, Buffer.from(v1, 'hex'))
+}
+```
+
+**Delivery.** Answer with any 2xx within 10 seconds. Anything else is tried again after 5 seconds, 30 seconds and 2
+minutes, with the same `X-HeyOffice-Delivery` id, so use that id to ignore a repeat. Retries still waiting when the
+server restarts are dropped, so keep a slow check as a fallback for work you cannot afford to miss. The address must be
+public and start with `https://`; redirects are not followed.

@@ -14,7 +14,7 @@ async function reachable(): Promise<boolean> {
   const client = new pg.Client({ connectionString: URL, connectionTimeoutMillis: 2000 })
   try {
     await client.connect()
-    await client.query('drop table if exists ho_api_keys, ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
+    await client.query('drop table if exists ho_webhooks, ho_api_keys, ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     return true
   } catch {
     return false
@@ -160,6 +160,19 @@ function suite(name: string, make: () => Promise<Backend>, enabled: boolean): vo
       expect((await b.apiKeysOf('user-2')).map((k) => k.id)).toEqual(['key-3'])
     })
 
+    it('keeps webhooks per account with how the last delivery went', async () => {
+      const hook = (n: number, userId: string) => ({ id: `hook-${n}`, userId, url: `https://example.com/${n}`, secret: `whsec_${n}`, events: ['conversation.completed'], createdAt: 2000 + n })
+      await b.putWebhook(hook(1, 'user-1'))
+      await b.putWebhook(hook(2, 'user-2'))
+      expect(await b.webhooksOf('user-1')).toEqual([hook(1, 'user-1')])
+      await b.noteWebhook('hook-1', 'HTTP 200', 9000)
+      expect((await b.webhooksOf('user-1'))[0]).toMatchObject({ lastStatus: 'HTTP 200', lastAt: 9000, events: ['conversation.completed'] })
+      expect(await b.deleteWebhook('user-2', 'hook-1')).toBe(false)
+      expect(await b.deleteWebhook('user-1', 'hook-1')).toBe(true)
+      expect(await b.webhooksOf('user-1')).toEqual([])
+      expect((await b.webhooksOf('user-2')).map((h) => h.id)).toEqual(['hook-2'])
+    })
+
     it('counts failed sign-ins inside the window', async () => {
       const now = Date.now()
       await b.recordFailure('e:a', now - 2000)
@@ -292,7 +305,7 @@ describe.skipIf(!havePostgres)('postgres only', () => {
   it('creates its tables when two processes start together', async () => {
     const c = new pg.Client({ connectionString: URL })
     await c.connect()
-    await c.query('drop table if exists ho_api_keys, ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
+    await c.query('drop table if exists ho_webhooks, ho_api_keys, ho_references, ho_memories, ho_sessions, ho_failures, ho_conversations, ho_users')
     await c.end()
     const started = await Promise.all([postgresBackend(URL), postgresBackend(URL), postgresBackend(URL)])
     expect(await started[0]!.userCount()).toBe(0)

@@ -93,6 +93,15 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+export interface Webhook {
+  id: string
+  url: string
+  events: string[]
+  createdAt: number
+  lastAt?: number
+  lastStatus?: string
+}
+
 export interface AccessKey {
   id: string
   name: string
@@ -132,6 +141,10 @@ export const api = {
   accessKeys: () => request<{ keys: AccessKey[]; max: number }>('/keys'),
   createAccessKey: (name: string) => request<{ key: AccessKey; token: string }>('/keys', json('POST', { name })),
   removeAccessKey: (id: string) => request<{ ok: true }>(`/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  webhooks: () => request<{ webhooks: Webhook[]; max: number }>('/webhooks'),
+  createWebhook: (url: string) => request<{ webhook: Webhook; secret: string }>('/webhooks', json('POST', { url })),
+  removeWebhook: (id: string) => request<{ ok: true }>(`/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testWebhook: (id: string) => request<{ ok: boolean; status: string }>(`/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' }),
   memories: () => request<{ memories: Memory[]; max: number }>('/memory'),
   removeMemory: (id: string) => request<{ ok: true }>(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   clearMemories: () => request<{ ok: true }>('/memory', { method: 'DELETE' }),

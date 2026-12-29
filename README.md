@@ -297,6 +297,8 @@ call any single tool directly (`GET/POST /api/conversations/:id/tools…`). The 
 caller's key, so the two cannot disagree about what a key may do. Only the hash of a key is stored, and keys
 are managed from a signed-in browser only. The calls are listed in [API.md](API.md).
 
+**Webhooks.** An account can register up to five addresses under **API and MCP**. HeyOffice posts a signed message to them when a chat finishes its reply or a direct tool call finishes (`server/webhooks.ts`; events, body and signature check in [API.md](API.md#webhooks)). Deliveries go only to public `https://` addresses, checked again at connect time; set `HEYOFFICE_WEBHOOK_ALLOW_LOCAL=1` on a development machine to point one at `localhost`.
+
 ## Memory across chats
 
 Each conversation starts fresh; memory is what carries over. It is a list of short notes per account (up to 60, 400 characters each), kept in `ho_memories` in Postgres or `data/memories.json` in file mode.

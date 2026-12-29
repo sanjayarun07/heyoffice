@@ -2816,3 +2816,9 @@ span.pill {
     width: 100%;
   }
 }
+.access-hooks {
+  margin-top: var(--s3);
+}
+.access-url {
+  overflow-wrap: anywhere;
+}

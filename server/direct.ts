@@ -6,7 +6,8 @@
 import { randomUUID } from 'node:crypto'
 import { syncFiles } from './filesync'
 import { SERVERS, getToolset, type ToolImage } from './mcp'
-import { HttpError, scanFiles } from './store'
+import { HttpError, filesDir, scanFiles } from './store'
+import { fileUrl, notify } from './webhooks'
 import type { Conversation } from './types'
 
 export interface DirectTool {
@@ -76,7 +77,11 @@ async function run(conv: Conversation, name: string, args: Record<string, unknow
     // The conversation itself is not saved here: a chat turn may have run meanwhile, and this copy of it would
     // write over that turn's messages. The files are pushed to object storage, as after an upload.
     if (files.length) await syncFiles(conv.id, { force: true, quiet: true })
-    return { status: 'done', text: outcome.text, isError: outcome.isError, images: outcome.images, files }
+    // some tools answer with the file's full path on this server: a caller gets the path inside the chat, which is
+    // what every other call takes, and does not learn how the server's disk is laid out
+    const root = filesDir(conv.id)
+    const text = outcome.text.split(`${root}/`).join('').split(root).join('.')
+    return { status: 'done', text, isError: outcome.isError, images: outcome.images, files }
   } finally {
     toolset.release()
   }
@@ -98,6 +103,14 @@ export async function callDirectTool(conv: Conversation, name: string, args: Rec
     })
     .then((result) => {
       job.result = result
+      notify(conv.userId, 'tool.completed', {
+        conversation: { id: conv.id, title: conv.title },
+        job: id,
+        tool: name,
+        status: result.isError ? 'failed' : 'completed',
+        text: result.text.slice(0, 4000),
+        files: result.files.map((f) => ({ path: f.path, size: f.size, url: fileUrl(conv.id, f.path) })),
+      })
     })
   jobs.set(id, job)
   return waitFor(id, conv.id, waitSeconds)
